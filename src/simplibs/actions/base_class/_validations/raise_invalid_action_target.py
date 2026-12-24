@@ -1,5 +1,7 @@
 from typing import Any, NoReturn
 from simplibs.exception import ParamError
+# Outers
+from ...exceptions import SimplibsActionsError
 
 
 def raise_invalid_action_target(obj: Any) -> NoReturn:
@@ -12,7 +14,7 @@ def raise_invalid_action_target(obj: Any) -> NoReturn:
         ParamError: Unconditionally raised with diagnostic context.
     """
     raise ParamError(
-        error_name="INVALID_ACTION_TARGET",
+        error_name="ACTIONS_COMPOSE_INVALID_TARGET_ERROR",
         label="action target candidate",
         value=type(obj).__name__,
         problem=(
@@ -25,7 +27,7 @@ def raise_invalid_action_target(obj: Any) -> NoReturn:
             "If passing a custom class or object, ensure it is callable (implements __call__) "
             "or inherits from Action / Rule.",
         ),
-        exception=TypeError,
+        exception=(SimplibsActionsError, TypeError),
     )
 
 

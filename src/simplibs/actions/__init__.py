@@ -1,3 +1,5 @@
+# 0. Exceptions
+from .exceptions import SimplibsActionsError
 # 1. Base Class
 from .base_class import Action
 
@@ -53,6 +55,8 @@ __all__ = [
     "to_action",
     # Aggregated Aliases Namespace
     "aliases",
+    # Exceptions
+    "SimplibsActionsError",
 ]
 
 
@@ -68,7 +72,7 @@ surface for constructing, composing, decorating, and executing data transformati
 | Component         | Type     | Origin Sub-Package | Description                                                               |
 | :---------------- | :------- | :----------------- | :------------------------------------------------------------------------ |
 | `Action`          | Class    | `base_class`       | Core abstract base class defining operator composition and execution.     |
-| `SequenceCompose` | Class    | `containers`       | Intermediate lazy composition wrapper created via `>>` / `+` operators.   |
+| `SequenceCompose` | Class    | `containers`       | Intermediate lazy composition wrapper created via the `>>` operator.   |
 | `ParallelCompose` | Class    | `containers`       | Intermediate lazy composition wrapper created via `&` operator.           |
 | `branch`          | Function | `containers`       | Soft conditional branching container (`if/then/else`).                    |
 | `for_each`        | Function | `containers`       | Collection-processing container over input iterables.                      |

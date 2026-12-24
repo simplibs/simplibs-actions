@@ -1,15 +1,16 @@
 from typing import Any, Callable
 # Outers
-from ...decorator import to_action
+from ..._commons import is_async_callable
+from ...creator import create_action
+# Inners
+from ._validations import raise_async_logger
 
 
-@to_action
 def log_action(
     data: Any,
     logger: Callable[[Any], None],
     message: str | None = None,
 ) -> Any:
-    """Logs the data flowing through one pipeline point, unchanged."""
 
     # 1. Log with custom message prefix if provided
     if message:
@@ -23,7 +24,15 @@ def log_action(
     return data
 
 
-log_action = log_action
+def _check(self) -> None:
+    """Refuse a wrong configuration at construction."""
+
+    # 1. Fail at construction, not at the first call
+    if is_async_callable(self.logger):
+        raise_async_logger(self.logger)
+
+
+log_action = create_action(log_action, _check_init=_check)
 """
 Logs `data` at one point in a pipeline and passes it through unchanged.
 

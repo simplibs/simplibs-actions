@@ -3,6 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/simplibs-actions)](https://pypi.org/project/simplibs-actions/)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/downloads/)
 [![Licence](https://img.shields.io/badge/licence-MIT-green)](https://github.com/simplibs/simplibs-actions/blob/main/LICENSE)
+[![tests](https://github.com/simplibs/simplibs-actions/actions/workflows/tests.yml/badge.svg)](https://github.com/simplibs/simplibs-actions/actions)
 
 **Turn ordinary functions into composable pipeline steps — chain them with `>>`, `&`, and `|`.**
 
@@ -24,7 +25,7 @@ def shout(data: str) -> str:
     return data.upper() + "!"
 
 pipeline = strip() >> shout()
-pipeline("  hello  ")   # -> "HELLO!"
+pipeline("  hello  ")   # -> 'HELLO!'
 ```
 
 > `simplibs-actions` is the pipeline layer of the ecosystem, built directly on
@@ -44,7 +45,7 @@ more than a plain function with a real signature — `create_action`/`@to_action
 once, and from then on it composes with the same three operators every function in this
 library composes with:
 
-```python
+```text
 step_a >> step_b >> step_c     # sequence — thread output into the next input
 step_a & step_b & step_c       # parallel — same input, every branch, one flat tuple out (concurrent via acall)
 step_a | step_b                # fallback — try step_a; on failure, run step_b instead
@@ -66,6 +67,13 @@ containers, or any `Action` a downstream library builds — with one function ca
 pip install simplibs-actions
 ```
 
+Requires Python 3.11+. Runtime dependencies (installed automatically):
+[`simplibs-rules`](https://pypi.org/project/simplibs-rules/) (conditions that act as pipeline steps),
+[`simplibs-validate`](https://pypi.org/project/simplibs-validate/) (`validate_call` and `log_this` on every generated action),
+[`simplibs-exception`](https://pypi.org/project/simplibs-exception/) (the error cards),
+[`simplibs-types`](https://pypi.org/project/simplibs-types/) (annotations such as `tuple_not_empty`) and
+[`simplibs-sentinels`](https://pypi.org/project/simplibs-sentinels/) (the `UNSET` marker).
+
 ---
 
 ## 🚀 Quick Start in 60 Seconds
@@ -83,14 +91,10 @@ action = double()
 action(21)   # -> 42
 ```
 
-### Level 2: Composing Actions (Sync & Async)
+### Level 2: Composing Actions
 
 ```python
-from simplibs.actions import to_action
-
-@to_action
-def strip(data: str) -> str:
-    return data.strip()
+from simplibs.actions import constant, lambda_action, to_action
 
 @to_action
 def upper(data: str) -> str:
@@ -101,33 +105,45 @@ def lower(data: str) -> str:
     return data.lower()
 
 # Sequence: thread output into the next input
-pipeline = strip() >> upper()
-pipeline("  hi  ")                        # -> "HI"
+(upper() >> str.strip)("  hi  ")   # -> 'HI'
 
-# Parallel: same input, every branch, one flat tuple out (branches run concurrently only through acall)
-both = upper() & lower()
-both("Hi")                                 # -> ("HI", "hi")
+# Parallel: same input, every branch, one flat tuple out
+(upper() & lower())("Hi")          # -> ('HI', 'hi')
 
 # Fallback: try the left side; on failure, run the right side instead
-safe = risky_parse() | default_value(value=None)
-safe(raw_input)
+safe = lambda_action(func=int) | constant(value=0)
+safe("seven")                      # -> 0
+```
 
-# Async Support: native async def functions expose acall()
+### Level 3: Async steps
+
+```python
+import asyncio
+from simplibs.actions import to_action
+
 @to_action
 async def fetch_user(user_id: int) -> dict:
     return {"id": user_id, "name": "Alice"}
 
-user_action = fetch_user()
-user_data = await user_action.acall(42)   # -> {"id": 42, "name": "Alice"}
+pipeline = fetch_user() >> (lambda user: user["name"])
+pipeline.is_async                   # -> True
+asyncio.run(pipeline.acall(42))     # -> 'Alice'
+pipeline(42)                        # -> raises: an async pipeline is run through acall
 ```
 
-`Rule` instances from `simplibs-rules` compose the same way — `is_integer >> add_one`
-verifies the rule first, then continues with the action.
-
-### Level 3: Testing an Action
+### Level 4: Rules as steps, and testing an Action
 
 ```python
+from simplibs.actions import to_action
 from simplibs.actions.testing import assert_action
+from simplibs.exception import ValidationError
+from simplibs.rules import is_int
+
+@to_action
+def double(data: int) -> int:
+    return data * 2
+
+(is_int >> double())(21)   # -> 42
 
 def test_double_contract(subtests):
     assert_action(
@@ -137,28 +153,38 @@ def test_double_contract(subtests):
         expected_outputs=[42],
         invalid_values=["not-a-number"],
         expected_exception_type=ValidationError,
+        verbose=False,
     )
 ```
 
-One call audits the full deterministic contract: valid inputs produce the right output,
-invalid inputs raise the right exception, and (by default) the generated class carries
-correct `_input_type`/`_output_type` introspection.
+One call audits the deterministic contract: valid inputs give the right output, invalid inputs
+raise the right exception, and (by default) the generated class declares its input and output types.
 
 ---
 
 ## 🛠️ Architecture & Package Structure
 
-```
+```text
 src/simplibs/actions/
-├── base_class/              ◄── Abstract base class Action — __call__, operators, resolve_action
-├── containers/               ◄── Every built-in Action
-│   ├── flow_control/          ◄── guard, branch, for_each
-│   ├── operators/               ◄── sequence, parallel, fallback, compose_class/ (self-flattening)
-│   ├── primitives/               ◄── identity, constant
-│   └── wrappers/                  ◄── lambda_action, tap, retry, log_action
-├── creator/                   ◄── create_action — dynamically builds Action classes from functions
-├── decorator/                  ◄── to_action — the decorator interface for create_action
-└── testing/                     ◄── assert_action, assert_action_alias
+├── base_class/    ◄── the abstract base class Action: operators, resolve_action
+├── containers/    ◄── every built-in Action
+│   ├── flow_control/   ◄── guard, branch, for_each
+│   ├── operators/      ◄── sequence, parallel, fallback, compose_class/ (self-flattening)
+│   ├── primitives/     ◄── identity, constant
+│   └── wrappers/       ◄── lambda_action, tap, retry, log_action
+├── creator/       ◄── create_action: builds Action classes from functions
+├── decorator/     ◄── to_action, the decorator form of create_action
+├── exceptions/    ◄── SimplibsActionsError
+└── testing/       ◄── assert_action, assert_action_alias
+```
+
+The root exports the base class, the factory, the decorator, the containers and the library's
+exception. The testing tools are imported from their own folder, and so are the descriptive aliases:
+
+```python
+from simplibs.actions import Action, to_action, create_action, sequence, SimplibsActionsError
+from simplibs.actions.testing import assert_action
+from simplibs.actions.containers.operators.aliases import run_in_sequence
 ```
 
 ---
@@ -170,12 +196,15 @@ the one mandatory contract (`__call__`) and provides full operator-based composi
 of the box.
 
 ```python
+from abc import ABC, abstractmethod
+from typing import Any
+
 class Action(ABC):
 
     @abstractmethod
     def __call__(self, data: Any, /) -> Any:
         """Run this action synchronously over `data` and return the result.
-        Raises ParamError (ASYNC_ACTION_REQUIRES_ACALL) if called on an async action.
+        Raises ParamError (ACTIONS_CALL_REQUIRES_ACALL_ERROR) if called on an async action.
         """
         raise NotImplementedError
 
@@ -207,8 +236,9 @@ class Action(ABC):
 
 ## 📖 Built-in Containers
 
-Every built-in `Action` is exposed as a `@to_action`-generated class, constructed with
-its own configuration parameters and called with one main input value.
+Every built-in `Action` is a generated class, constructed with its own configuration parameters
+and called with one main input value. What a container is given is turned into actions once, at
+construction. A container holding an async step is run only through `acall`.
 
 | Container       | Package        | Description                                                                                                        |
 |-----------------|----------------|--------------------------------------------------------------------------------------------------------------------|
@@ -244,8 +274,14 @@ from simplibs.actions import to_action, create_action
 def greet(data: dict, prefix: str = "Hi") -> str:
     return f"{prefix}, {data['name']}!"
 
-# Equivalent, without the decorator:
-Greet = create_action(greet)
+greet(prefix="Hello")({"name": "Ann"})   # -> 'Hello, Ann!'
+
+# Without the decorator
+def shout(data: str) -> str:
+    return data.upper()
+
+Shout = create_action(shout)
+Shout()("hi")                             # -> 'HI'
 ```
 
 `create_action` fully annotates, validates, and documents the generated class's
@@ -268,7 +304,7 @@ results are shortened. Pass `use_logging=False` to switch it off for one action.
 — and any `Action` a downstream library builds on top of it — can be audited with one
 function call instead of a hand-written test module per action:
 
-```python
+```text
 from simplibs.actions.testing import assert_action
 
 # Full deterministic contract: valid/invalid execution, type introspection, construction guard
@@ -287,16 +323,48 @@ assert_action(
 
 ## ⚠️ Exceptions
 
-Every diagnostic this library raises — a rejected constructor argument, calling an
-async action via sync `__call__` (`ASYNC_ACTION_REQUIRES_ACALL`), a type mismatch
-on call, or an unsupported source-function signature — is a structured
-[`simplibs.exception`](https://pypi.org/project/simplibs-exception/) card
-(`ParamError`, `ValidationError`), not a bare
-`TypeError`/`ValueError` traceback.
-Validation failures on a generated `Action`'s own parameters (constructor or call) go
-through [`simplibs-validate`](https://pypi.org/project/simplibs-validate/)'s
-`validate_call`, using the same annotation-decomposition engine as
-[`simplibs-rules`](https://pypi.org/project/simplibs-rules/).
+Every error the library raises itself is a structured
+[`simplibs.exception`](https://pypi.org/project/simplibs-exception/) card whose name starts with
+`ACTIONS_`. Each one is also a `SimplibsActionsError`, so one `except` catches everything that came from
+this library.
+
+```python
+from simplibs.actions import SimplibsActionsError, retry
+
+try:
+    retry(action=str, attempts=0)
+except SimplibsActionsError as error:
+    print(error.error_name)   # ACTIONS_RETRY_INVALID_ATTEMPTS_ERROR
+```
+
+| Error name | Class | Wraps | Raised when |
+|------------|-------|-------|-------------|
+| `ACTIONS_GUARD_CONDITION_FAILED_ERROR` | `ParamError` | `ValueError` | A plain callable given to `guard` returns a falsy value |
+| `ACTIONS_CALL_REQUIRES_ACALL_ERROR` | `ParamError` | `TypeError` | An async action or pipeline is called synchronously |
+| `ACTIONS_COMPOSE_INVALID_TARGET_ERROR` | `ParamError` | `TypeError` | A step is not an Action, a Rule or a callable |
+| `ACTIONS_COMPOSE_CLASS_NOT_INSTANCE_ERROR` | `ParamError` | `TypeError` | An Action class is given where an instance is expected |
+| `ACTIONS_PREDICATE_INVALID_TARGET_ERROR` | `ParamError` | `TypeError` | A condition is neither a Rule nor a callable |
+| `ACTIONS_PREDICATE_ASYNC_ERROR` | `ParamError` | `TypeError` | A condition is async, or returns a coroutine |
+| `ACTIONS_FOR_EACH_NOT_ITERABLE_ERROR` | `ParamError` | `TypeError` | `for_each` receives data that cannot be iterated |
+| `ACTIONS_LOG_ACTION_ASYNC_LOGGER_ERROR` | `ParamError` | `TypeError` | `log_action` is given an async logger |
+| `ACTIONS_RETRY_INVALID_ATTEMPTS_ERROR` | `ParamError` | `ValueError` | `retry` is given fewer than one attempt |
+| `ACTIONS_CREATOR_INSTANCE_NOT_ALLOWED_ERROR` | `ParamError` | `TypeError` | `create_action` receives an Action instance |
+| `ACTIONS_CREATOR_CHECK_RETURN_WITHOUT_VALIDATIONS_ERROR` | `ParamError` | `ValueError` | `check_return=True` with `use_validations=False` |
+| `ACTIONS_CREATOR_NO_PARAMETERS_ERROR` | `ParamError` | `TypeError` | The source function has no parameters |
+| `ACTIONS_CREATOR_MAIN_PARAM_NOT_FOUND_ERROR` | `ParamError` | `ValueError` | `main_param` names no parameter |
+| `ACTIONS_CREATOR_UNSUPPORTED_PARAM_KIND_ERROR` | `ParamError` | `TypeError` | A positional-only, `*args` or `**kwargs` parameter |
+| `ACTIONS_CREATOR_RESERVED_PARAM_NAME_ERROR` | `ParamError` | `ValueError` | A parameter has a name the class needs |
+| `ACTIONS_CREATOR_MISSING_PARAM_ANNOTATION_ERROR` | `ParamError` | `TypeError` | A parameter is not annotated |
+| `ACTIONS_CREATOR_MISSING_RETURN_ANNOTATION_ERROR` | `ParamError` | `TypeError` | The return value is not annotated |
+| `ACTIONS_CREATOR_UNSUPPORTED_ANNOTATION_ERROR` | `ParamError` | `TypeError` | An annotation cannot be validated |
+| `ACTIONS_CREATOR_UNRESOLVABLE_ANNOTATION_ERROR` | `ParamError` | `TypeError` | An annotation cannot be evaluated |
+| `ACTIONS_CREATOR_UNREADABLE_SIGNATURE_ERROR` | `ParamError` | `ValueError` | `inspect` cannot read the signature |
+| `ACTIONS_CREATOR_INVALID_CLASS_NAME_ERROR` | `ParamError` | `ValueError` | There is no usable class name |
+| `ACTIONS_TESTING_INVALID_USAGE_ERROR` | `ParamError` | `ValueError` | A testing tool is asked for a check that could not run |
+
+Two kinds of failure come from the libraries below and are **not** a `SimplibsActionsError`: a value
+of the wrong type (`ValidationError` of `simplibs-validate`), and a failing `Rule`, which raises its
+own card, also through `guard`. Exceptions of your own functions pass through unchanged.
 
 ---
 
@@ -324,35 +392,36 @@ area alongside its standalone functions.
 
 ## ☯️ About simplibs
 
-All libraries in the **simplibs** (Simple Libraries) ecosystem share a common engineering philosophy:
+All libraries in the **simplibs** (Simple Libraries) ecosystem share a common
+engineering philosophy:
 
-* **Dyslexia-friendly:** 
-We actively minimize cognitive load. Code is atomized into small, self-contained units, 
-files are named directly after the logical task they perform, 
-and explanations describe *why* something is designed, not just *what* it is.
-* **Programmer's Zen:** 
-Nothing should be missing, and nothing should be superfluous. 
-We value clean execution paths and robust, understandable code architectures over rushed, messy feature sets.
-* **Defensive Style:** 
-We actively anticipate edge cases and failure modes so that only safe operational paths remain. 
-Our code is built to degrade gracefully rather than crash unexpectedly.
-* **Minimalism:** 
-Find the most direct path to the goal in as few operational steps as possible 
-without taking shortcuts on safety, readability, or completeness.
-* **Code as Craft:** 
-Code should be pleasant to look at, readable at a glance, and evoke structural harmony. 
+* **Dyslexia-friendly:**
+We actively minimize cognitive load. Code is atomized into small, self-contained units,
+files are named directly after the logical task they perform, and explanations describe
+*why* something is designed, not just *what* it is.
+* **Programmer's Zen:**
+Nothing should be missing, and nothing should be superfluous. We value clean execution
+paths and robust, understandable code architectures over rushed, messy feature sets.
+* **Defensive Style:**
+We actively anticipate edge cases and failure modes so that only safe operational paths
+remain. Our code is built to degrade gracefully rather than crash unexpectedly.
+* **Minimalism:**
+Find the most direct path to the goal in as few operational steps as possible without
+taking shortcuts on safety, readability, or completeness.
+* **Code as Craft:**
+Code should be pleasant to look at, readable at a glance, and evoke structural harmony.
 We treat software engineering as a precision trade.
 
 ---
 
 ### 🤝 Contributing & Community
 
-This is an **open-source project** built with love and care. 
-We strongly believe in community collaboration and welcome any feedback, bug reports, or feature ideas!
+This is an **open-source project** built with love and care. We strongly believe in
+community collaboration and welcome any feedback, bug reports, or feature ideas!
 
 * **Want to contribute?** Feel free to open an Issue or submit a Pull Request.
 * **Want to get in touch?** If you'd like to discuss the project further, collaborate,
-or just say hello, feel free to open a GitHub Issue or start a Discussion.
+  or just say hello, feel free to open a GitHub Issue or start a Discussion.
 
 ---
 
@@ -361,5 +430,3 @@ or just say hello, feel free to open a GitHub Issue or start a Discussion.
 This library is released under the **MIT License**. Build great things!
 
 ---
-
-[▲ Back to Top](#-simplibs-actions)

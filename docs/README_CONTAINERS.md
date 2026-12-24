@@ -28,6 +28,29 @@ duck-typing it inline:
 Every container documented below relies on one or both of these internally; they are
 not part of this package's own public surface.
 
+## A note on async steps and stored actions
+
+A container turns what it is given into actions **once, at construction**, so `.steps`,
+`.branches`, `.action`, `.then_branch` and the others always hold `Action` instances, and a wrong
+value fails when the pipeline is built. Do not assign to them afterwards.
+
+A container that holds an async step is async as a whole: `is_async` is `True`, it is run with
+`await pipeline.acall(data)`, and a sync call raises `ACTIONS_CALL_REQUIRES_ACALL_ERROR` before any
+step runs, whatever the data is.
+
+```python
+import asyncio
+from simplibs.actions import sequence
+
+async def fetch(data):
+    return data + 1
+
+pipeline = sequence(steps=(fetch,))
+pipeline.is_async                  # -> True
+asyncio.run(pipeline.acall(1))     # -> 2
+pipeline(1)                        # -> raises: use acall
+```
+
 ---
 
 ## 🧭 Table of Contents
@@ -83,30 +106,47 @@ real pipeline step.
 * Whatever `rule.build_exception(data, ...)` constructs, if `rule` is a `Rule`
   instance (a proper diagnostic card, matching what `rule.validate(data)` would raise
   directly).
-* A structured `ParamError` (`GUARD_CONDITION_FAILED`), if `rule` is a plain callable
+* A structured `ParamError` (`ACTIONS_GUARD_CONDITION_FAILED_ERROR`), if `rule` is a plain callable
   with no `build_exception` of its own to delegate to.
 
 **Example usage:**
 
 ```python
-guard(rule=is_positive)(5)     # -> 5
-guard(rule=is_positive)(-5)    # -> raises
+from simplibs.actions import guard
+from simplibs.rules import greater_than
+
+guard(rule=greater_than(0))(5)    # -> 5
+guard(rule=greater_than(0))(-5)   # -> raises: the rule does not hold
 ```
 
 **Under the hood:**
 
 ```python
-@to_action
-def guard(data: Any, rule: Any) -> Any:
+def guard(
+    data: Any,
+    rule: Any,
+) -> Any:
+    # 1. Normalize rule into a bool-returning predicate
     predicate = as_predicate(rule)
 
+    # 2. Pass data through unchanged if condition holds
     if predicate(data):
         return data
 
+    # 3. Raise custom exception if rule supports build_exception interface
     if hasattr(rule, "build_exception"):
         raise rule.build_exception(data, context="Guard evaluation failed")
 
-    return raise_guard_failed(data)
+    # 4. Raise standard structured exception on guard failure
+    raise_guard_failed(data)
+
+
+def _check(self) -> None:
+    # 1. Fail at construction, not at the first call
+    as_predicate(self.rule)
+
+
+guard = create_action(guard, _check_init=_check)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -140,26 +180,63 @@ path.
 **Example usage:**
 
 ```python
-branch(condition=is_positive, then_branch=double, else_branch=negate)(5)    # -> double(5)
-branch(condition=is_positive, then_branch=double)(-5)                       # -> -5, unchanged
+from simplibs.actions import branch
+
+double = lambda x: x * 2
+branch(condition=lambda x: x > 0, then_branch=double, else_branch=abs)(5)   # -> 10
+branch(condition=lambda x: x > 0, then_branch=double)(-5)                   # -> -5
 ```
 
 **Under the hood:**
 
 ```python
-@to_action
-def branch(data: Any, condition: Any, then_branch: Any, else_branch: Any | None = None) -> Any:
+def branch(
+    data: Any,
+    condition: Any,
+    then_branch: Any,
+    else_branch: Any | None = None,
+) -> Any:
+    # 1. Normalize the condition and both branches
     predicate = as_predicate(condition)
     then_action = as_action(then_branch)
+    else_action = None if else_branch is None else as_action(else_branch)
 
+    # 2. Route data; without an else branch it passes through unchanged
     if predicate(data):
         return then_action(data)
+    return data if else_action is None else else_action(data)
 
-    if else_branch is not None:
-        else_action = as_action(else_branch)
-        return else_action(data)
 
-    return data
+async def _branch_async(data, condition, then_branch, else_branch):
+    # 1. The same steps as the sync path, awaited
+    predicate = as_predicate(condition)
+    then_action = as_action(then_branch)
+    else_action = None if else_branch is None else as_action(else_branch)
+    if predicate(data):
+        return await then_action.acall(data)
+    return data if else_action is None else await else_action.acall(data)
+
+
+def _check(self) -> None:
+    # 1. Store the actions, so no call has to convert them again
+    as_predicate(self.condition)
+    self.then_branch = as_action(self.then_branch)
+    if self.else_branch is not None:
+        self.else_branch = as_action(self.else_branch)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return self.then_branch.is_async or (self.else_branch is not None and self.else_branch.is_async)
+
+
+branch = create_action(
+    branch,
+    _async_func=_branch_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -189,28 +266,67 @@ list.
 
 **Raises:**
 
-* A structured `ParamError` (`NOT_ITERABLE_DATA`) if `data` doesn't support iteration
+* A structured `ParamError` (`ACTIONS_FOR_EACH_NOT_ITERABLE_ERROR`) if `data` doesn't support iteration
   at all — reported as a diagnostic, not a bare `TypeError` from a failed `iter()`
   call.
 
 **Example usage:**
 
 ```python
-for_each(action=double)([1, 2, 3])   # -> [2, 4, 6]
+from simplibs.actions import for_each
+
+for_each(action=lambda x: x * 2)([1, 2, 3])   # -> [2, 4, 6]
 ```
 
 **Under the hood:**
 
 ```python
-@to_action
-def for_each(data: Iterable, action: Any) -> list[Any]:
+def for_each(
+    data: Iterable,
+    action: Any,
+) -> list[Any]:
+    # 1. Only obtaining the iterator may report "not iterable"
     try:
         items = iter(data)
     except TypeError:
         raise_not_iterable(data)
 
+    # 2. Apply the inner action to every item
     inner = as_action(action)
     return [inner(item) for item in items]
+
+
+async def _for_each_async(data, action):
+    # 1. The same steps as the sync path, awaited
+    try:
+        items = iter(data)
+    except TypeError:
+        raise_not_iterable(data)
+
+    # Materialized outside the try, so a TypeError from the person's own
+    # generator keeps its own message
+    items = list(items)
+    inner = as_action(action)
+    return await gather_or_cancel([inner.acall(item) for item in items])
+
+
+def _check(self) -> None:
+    # 1. Store the actions, so no call has to convert them again
+    self.action = as_action(self.action)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return self.action.is_async
+
+
+for_each = create_action(
+    for_each,
+    _async_func=_for_each_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -246,18 +362,53 @@ steps as one unit; use `>>` for everything else.
 **Example usage:**
 
 ```python
-sequence(steps=(strip, upper))("  hello  ")   # -> "HELLO"
+from simplibs.actions import sequence
+
+sequence(steps=(str.strip, str.upper))("  hello  ")   # -> 'HELLO'
 ```
 
 **Under the hood:**
 
 ```python
-@to_action
-def sequence(data: Any, steps: tuple_not_empty) -> Any:
-    result = data
-    for step in steps:
-        result = as_action(step)(result)
-    return result
+def sequence(
+    data: Any,
+    steps: tuple_not_empty,
+) -> Any:
+    # 1. Resolve every step before the first one runs
+    actions = [as_action(step) for step in steps]
+
+    # 2. Feed the result of one step into the next
+    for action in actions:
+        data = action(data)
+
+    return data
+
+
+async def _sequence_async(data, steps):
+    # 1. The same steps as the sync path, awaited
+    actions = [as_action(step) for step in steps]
+    for action in actions:
+        data = await action.acall(data)
+    return data
+
+
+def _check(self) -> None:
+    # 1. Store the actions, so no call has to convert them again
+    self.steps = tuple(as_action(step) for step in self.steps)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return any(step.is_async for step in self.steps)
+
+
+sequence = create_action(
+    sequence,
+    _async_func=_sequence_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -290,15 +441,46 @@ to `SequenceCompose` — plain `parallel` nests when chained directly, changing 
 **Example usage:**
 
 ```python
-parallel(branches=(upper, lower))("Hi")   # -> ("HI", "hi")
+from simplibs.actions import parallel
+
+parallel(branches=(str.upper, str.lower))("Hi")   # -> ('HI', 'hi')
 ```
 
 **Under the hood:**
 
 ```python
-@to_action
-def parallel(data: Any, branches: tuple_not_empty) -> tuple[Any, ...]:
-    return tuple(as_action(branch)(data) for branch in branches)
+def parallel(
+    data: Any,
+    branches: tuple_not_empty,
+) -> tuple[Any, ...]:
+    # 1. Resolve every branch, then run them one after another over the same data
+    actions = [as_action(branch) for branch in branches]
+    return tuple(action(data) for action in actions)
+
+
+async def _parallel_async(data, branches):
+    # 1. The same steps as the sync path, awaited
+    actions = [as_action(branch) for branch in branches]
+    return tuple(await gather_or_cancel([action.acall(data) for action in actions]))
+
+
+def _check(self) -> None:
+    # 1. Store the actions, so no call has to convert them again
+    self.branches = tuple(as_action(branch) for branch in self.branches)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return any(branch.is_async for branch in self.branches)
+
+
+parallel = create_action(
+    parallel,
+    _async_func=_parallel_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -337,25 +519,70 @@ filter shared by both.
 **Example usage:**
 
 ```python
-fallback(action=risky_parse, on_error=default_value)(raw_input)
+from simplibs.actions import fallback
+
+fallback(action=int, on_error=len)("7")       # -> 7
+fallback(action=int, on_error=len)("seven")   # -> 5
+fallback(action=int)("seven")                 # -> 'seven'
 ```
 
 **Under the hood:**
 
 ```python
-@to_action
 def fallback(
     data: Any,
     action: Any,
     on_error: Any | None = None,
     exceptions: type[BaseException] | tuple[type[BaseException], ...] = Exception,
 ) -> Any:
+    # 1. Resolve both actions first — a broken pipeline must not look like a failed step
+    primary = as_action(action)
+    secondary = None if on_error is None else as_action(on_error)
+
+    # 2. Attempt to execute the primary action over data
     try:
-        return as_action(action)(data)
-    except exceptions:
-        if on_error is not None:
-            return as_action(on_error)(data)
-        return data
+        return primary(data)
+
+    # 3. Catch specified exception types, but never a usage mistake
+    except exceptions as exc:
+        if is_usage_error(exc):
+            raise
+
+        # 3.1 Run the fallback action, or return the original data unchanged
+        return data if secondary is None else secondary(data)
+
+
+async def _fallback_async(data, action, on_error, exceptions):
+    # 1. The same steps as the sync path, awaited
+    primary = as_action(action)
+    secondary = None if on_error is None else as_action(on_error)
+    try:
+        return await primary.acall(data)
+    except exceptions as exc:
+        if is_usage_error(exc):
+            raise
+        return data if secondary is None else await secondary.acall(data)
+
+
+def _check(self) -> None:
+    # 1. Store the actions, so no call has to convert them again
+    self.action = as_action(self.action)
+    if self.on_error is not None:
+        self.on_error = as_action(self.on_error)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return self.action.is_async or (self.on_error is not None and self.on_error.is_async)
+
+
+fallback = create_action(
+    fallback,
+    _async_func=_fallback_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 ```
 
 **No flattening needed for `|`** — unlike `parallel`, nesting `fallback` calls behaves
@@ -388,9 +615,21 @@ wrapping it as a single step. Constructed the same way as `sequence` itself
 **Example usage:**
 
 ```python
-pipeline = strip_action >> upper_action >> save_action
+from simplibs.actions import to_action
+
+@to_action
+def strip(data: str) -> str:
+    return data.strip()
+
+@to_action
+def upper(data: str) -> str:
+    return data.upper()
+
+from simplibs.actions.containers.operators.compose_class import SequenceCompose
+
+pipeline = strip() >> upper() >> str.split
 isinstance(pipeline, SequenceCompose)   # -> True
-len(pipeline.steps)                     # -> 3, never nested
+len(pipeline.steps)                     # -> 3
 ```
 
 **Under the hood:**
@@ -400,9 +639,16 @@ class SequenceCompose(sequence):
     __slots__ = ()
 
     @classmethod
-    def compose(cls, first: Action, second: Action) -> "SequenceCompose":
+    def compose(
+        cls,
+        first: Action,
+        second: Action,
+    ) -> "SequenceCompose":
+        # 1. Extract existing steps if an operand is already SequenceCompose, otherwise wrap as single step
         first_steps = first.steps if isinstance(first, cls) else (first,)
         second_steps = second.steps if isinstance(second, cls) else (second,)
+
+        # 2. Return new flattened SequenceCompose instance combining all steps
         return cls(steps=first_steps + second_steps)
 ```
 
@@ -436,9 +682,20 @@ necessity.
 **Example usage:**
 
 ```python
-pipeline = double & square & negate
+from simplibs.actions import to_action
+from simplibs.actions.containers.operators.compose_class import ParallelCompose
+
+@to_action
+def double(data: int) -> int:
+    return data * 2
+
+@to_action
+def square(data: int) -> int:
+    return data * data
+
+pipeline = double() & square() & (lambda x: -x)
 isinstance(pipeline, ParallelCompose)   # -> True
-pipeline(3)                             # -> (6, 9, -3), flat
+pipeline(3)                             # -> (6, 9, -3)
 ```
 
 **Under the hood:**
@@ -448,9 +705,16 @@ class ParallelCompose(parallel):
     __slots__ = ()
 
     @classmethod
-    def compose(cls, first: Action, second: Action) -> "ParallelCompose":
+    def compose(
+        cls,
+        first: Action,
+        second: Action,
+    ) -> "ParallelCompose":
+        # 1. Extract existing branches if an operand is already ParallelCompose, otherwise wrap as single branch
         first_branches = first.branches if isinstance(first, cls) else (first,)
         second_branches = second.branches if isinstance(second, cls) else (second,)
+
+        # 2. Return new flattened ParallelCompose instance combining all branches
         return cls(branches=first_branches + second_branches)
 ```
 
@@ -478,9 +742,20 @@ needs to exist but do nothing.
 **Under the hood:**
 
 ```python
-@to_action
-def identity(data: Any) -> Any:
+def identity(
+    data: Any
+) -> Any:
+    # 1. Nothing to do
     return data
+
+
+async def _identity_async(data):
+    # 1. Nothing to do
+    return data
+
+
+# The async variant keeps the async path off the worker thread
+identity = create_action(identity, _async_func=_identity_async, _log_exceptions=False)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -507,9 +782,21 @@ Ignores `data`, always returns `value`.
 **Under the hood:**
 
 ```python
-@to_action
-def constant(data: Any, value: Any) -> Any:
+def constant(
+    data: Any,
+    value: Any
+) -> Any:
+    # 1. The input is ignored
     return value
+
+
+async def _constant_async(data, value):
+    # 1. The input is ignored
+    return value
+
+
+# The async variant keeps the async path off the worker thread
+constant = create_action(constant, _async_func=_constant_async, _log_exceptions=False)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -526,7 +813,7 @@ Adapter for a raw callable that didn't originate from `to_action` — the contai
 
 If `func` is an asynchronous callable (`async def` or a function returning a coroutine),
 `lambda_action` automatically routes execution through `acall`. Calling it synchronously
-via `__call__` will raise a structured `ParamError` (`ASYNC_ACTION_REQUIRES_ACALL`),
+via `__call__` will raise a structured `ParamError` (`ACTIONS_CALL_REQUIRES_ACALL_ERROR`),
 preventing un-awaited coroutine leaks.
 
 **Init Params:**
@@ -544,15 +831,50 @@ preventing un-awaited coroutine leaks.
 **Under the hood:**
 
 ```python
-@to_action
-def lambda_action(data: Any, func: Callable[[Any], Any]) -> Any:
-    if inspect.iscoroutinefunction(func):
-        return func(data)  # awaited inside generated acall
+def lambda_action(
+    data: Any,
+    func: Callable[[Any], Any]
+) -> Any:
+    # 1. Execute plain synchronous callable
     result = func(data)
-    if inspect.iscoroutine(result):
-        # Prevent un-awaited coroutines if a sync wrapper returned a coroutine object
+
+    # 2. `lambda x: fetch(x)` is async without looking like it
+    if inspect.isawaitable(result):
+        if inspect.iscoroutine(result):
+            result.close()
         raise_async_action_requires_acall_error(func)
+
     return result
+
+
+async def _lambda_action_async(data, func):
+    # 1. A native async callable — await it directly, no thread hop
+    if is_async_callable(func):
+        return await func(data)
+
+    # 2. A synchronous callable — bridge it via a worker thread
+    result = await asyncio.to_thread(func, data)
+    return await result if inspect.isawaitable(result) else result
+
+
+def _check(self) -> None:
+    # 1. Fail at construction, not at the first call
+    # An Action class passed without parentheses. Not via as_action: that
+    # would wrap a plain callable into another lambda_action, endlessly.
+    if isinstance(self.func, type) and issubclass(self.func, Action):
+        raise_action_class_not_instance(self.func)
+
+
+def _is_async(self) -> bool:
+    return is_async_callable(self.func)
+
+
+lambda_action = create_action(
+    lambda_action,
+    _async_func=_lambda_action_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -582,10 +904,38 @@ that shouldn't alter the pipeline's data flow.
 **Under the hood:**
 
 ```python
-@to_action
-def tap(data: Any, action: Any) -> Any:
+def tap(
+    data: Any,
+    action: Any,
+) -> Any:
+    # 1. Execute action as a side effect, return the original data
     as_action(action)(data)
     return data
+
+
+async def _tap_async(data, action):
+    # 1. The same steps as the sync path, awaited
+    await as_action(action).acall(data)
+    return data
+
+
+def _check(self) -> None:
+    # 1. Store the actions, so no call has to convert them again
+    self.action = as_action(self.action)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return self.action.is_async
+
+
+tap = create_action(
+    tap,
+    _async_func=_tap_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -617,38 +967,87 @@ exception if every attempt is exhausted.
 
 **Raises:**
 
-* A structured `ParamError` (`INVALID_RETRY_ATTEMPTS`) if `attempts < 1`.
+* A structured `ParamError` (`ACTIONS_RETRY_INVALID_ATTEMPTS_ERROR`) if `attempts < 1`.
 * The last caught exception, unchanged, if every attempt fails.
 
 **Example usage:**
 
 ```python
-retry(action=flaky_call, attempts=3)(payload)
+from simplibs.actions import retry
+
+attempts = []
+
+def flaky(data):
+    attempts.append(data)
+    if len(attempts) < 3:
+        raise ConnectionError("try again")
+    return data
+
+retry(action=flaky, attempts=3)("payload")   # -> 'payload'
+len(attempts)                                # -> 3
 ```
 
 **Under the hood:**
 
 ```python
-@to_action
 def retry(
     data: Any,
     action: Any,
     attempts: int = 3,
     exceptions: type[BaseException] | tuple[type[BaseException], ...] = Exception,
 ) -> Any:
-    if attempts < 1:
-        raise_invalid_attempts(attempts)
-
-    last_exception: Exception | None = None
     inner = as_action(action)
+    last_exception: BaseException | None = None
 
+    # 1. Repeatedly attempt execution up to `attempts` limit
     for _ in range(attempts):
         try:
             return inner(data)
         except exceptions as exc:
+            # A usage mistake would only repeat itself
+            if is_usage_error(exc):
+                raise
             last_exception = exc
 
+    # 2. Re-raise the last caught exception when all attempts are exhausted
     raise last_exception
+
+
+async def _retry_async(data, action, attempts, exceptions):
+    # 1. The same steps as the sync path, awaited
+    inner = as_action(action)
+    last_exception: BaseException | None = None
+    for _ in range(attempts):
+        try:
+            return await inner.acall(data)
+        except exceptions as exc:
+            if is_usage_error(exc):
+                raise
+            last_exception = exc
+    raise last_exception
+
+
+def _check(self) -> None:
+    # 1. Store the actions, so no call has to convert them again
+    self.action = as_action(self.action)
+    
+    # 2. At least one attempt has to be made
+    if self.attempts < 1:
+        raise_invalid_attempts(self.attempts)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return self.action.is_async
+
+
+retry = create_action(
+    retry,
+    _async_func=_retry_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -678,13 +1077,30 @@ Logs the data flowing through one pipeline point, then passes it through unchang
 **Under the hood:**
 
 ```python
-@to_action
-def log_action(data: Any, logger: Callable[[Any], None], message: str | None = None) -> Any:
+def log_action(
+    data: Any,
+    logger: Callable[[Any], None],
+    message: str | None = None,
+) -> Any:
+    # 1. Log with custom message prefix if provided
     if message:
         logger(f"{message}: {data!r}")
+
+    # 2. Log data directly without prefix
     else:
         logger(data)
+
+    # 3. Pass original data through unchanged
     return data
+
+
+def _check(self) -> None:
+    # 1. Fail at construction, not at the first call
+    if is_async_callable(self.logger):
+        raise_async_logger(self.logger)
+
+
+log_action = create_action(log_action, _check_init=_check)
 ```
 
 [▲ Back to top](#-table-of-contents)

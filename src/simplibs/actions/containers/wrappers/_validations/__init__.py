@@ -1,3 +1,4 @@
+from .raise_async_logger import raise_async_logger
 from .raise_invalid_attempts import raise_invalid_attempts
 
 
@@ -13,4 +14,5 @@ for wrapper containers (such as attempt limits in retry logic).
 | Component                 | Type     | Description                                                                     |
 | :------------------------ | :------- | :------------------------------------------------------------------------------ |
 | `raise_invalid_attempts`  | Function | Raises a structured `ParamError` when `retry` attempts count is less than 1.   |
+| `raise_async_logger` | Function | The card for an async logger. |
 """

@@ -2,11 +2,13 @@ import inspect
 from typing import Any, Callable
 from simplibs.sentinels import EMPTY
 # Inners
-from ._helpers import build_init_docstring
+from ._tools import build_init_docstring
 
 
 def create_init_and_slots(
     params: list[inspect.Parameter],
+    check_init: Callable[[Any], None] | None = None,
+    is_async_getter: Callable[[Any], bool] | None = None,
 ) -> tuple[Callable, tuple[str, ...]]:
     """Synthesize `__init__` (via `exec`) with a real signature matching
     `params`, plus the matching `__slots__` tuple.
@@ -14,6 +16,9 @@ def create_init_and_slots(
     Args:
         params: The "other" (non-main) parameters — i.e. everything the
             generated Action's constructor should accept.
+
+        check_init: Checks, and may normalize, the stored configuration.
+        is_async_getter: Answers once whether the instance holds an async step.
 
     Returns:
         A `(init, slots)` pair: `init` is a real function carrying
@@ -23,7 +28,7 @@ def create_init_and_slots(
     """
 
     # 1. Prepare accumulators
-    namespace: dict[str, Any] = {}
+    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated"}
     params_entry: list[str] = ["self"]
     if params:
         params_entry.append("*")
@@ -53,6 +58,15 @@ def create_init_and_slots(
         params_entry.append(param_entry)
         slot_names.append(param_name)
         assignments.append(f"    self.{param_name} = {param_name}")
+
+    # 2.5 Let the class check its own configuration once it is stored
+    if check_init is not None:
+        namespace["_check_init"] = check_init
+        assignments.append("    _check_init(self)")
+    # 2.6 Ask once, after the steps are resolved, whether any of them is async
+    if is_async_getter is not None:
+        namespace["_is_async_getter"] = is_async_getter
+        assignments.append("    self._holds_async = _is_async_getter(self)")
 
     # 3. Build the source text
     source = (
@@ -95,7 +109,7 @@ instances, arbitrary objects) have no `repr()` that would `eval()` back
 into the same object.
 
 ## Where the generated docstring comes from
-`build_init_docstring` (in `creators/_helpers/`) does the actual work —
+`build_init_docstring` (in `creators/_tools/`) does the actual work —
 see its own design notes for why this docstring is authored fresh rather
 than copied from `func`, unlike `act` (see `create_act.py`'s notes for
 that contrast).

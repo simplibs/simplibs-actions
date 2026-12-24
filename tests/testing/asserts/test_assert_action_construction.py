@@ -1,12 +1,4 @@
-"""
-Tests for assert_action_construction — checking that bad construction args raise an exception.
-
-Constructor kwargs are type-checked by the synthesized __init__'s own validate_call wrapping
-(when use_validations=True), which raises ValidationError for a wrong-typed value — not
-ParamError. ValidationError is therefore assert_action_construction's default
-expected_exception_type; anything else (e.g. ParamError) can still be passed explicitly for
-actions with hand-written constructor guards.
-"""
+from typing import Any
 import pytest
 from simplibs.exception import ValidationError
 
@@ -19,8 +11,7 @@ def _greet(data: dict, prefix: str) -> str:
     return f"{prefix}, {data['name']}!"
 
 
-def test_assert_action_construction_passes_for_actually_invalid_params(subtests):
-    """Verify that a wrong-typed constructor kwarg (raising ValidationError) passes the check."""
+def test_assert_action_construction_passes_for_actually_invalid_params(subtests: Any) -> None:
     assert_action_construction(
         subtests,
         _greet,
@@ -29,9 +20,8 @@ def test_assert_action_construction_passes_for_actually_invalid_params(subtests)
     )
 
 
-def test_assert_action_construction_fails_for_valid_params(subtests):
-    """Verify that construction args which do NOT raise are treated as a failure."""
-    with pytest.raises(BaseException):
+def test_assert_action_construction_fails_for_valid_params(subtests: Any) -> None:
+    with pytest.raises(pytest.fail.Exception):
         assert_action_construction(
             subtests,
             _greet,
@@ -40,8 +30,7 @@ def test_assert_action_construction_fails_for_valid_params(subtests):
         )
 
 
-def test_assert_action_construction_sweeps_multiple_entries(subtests):
-    """Verify that every entry in invalid_init_params is checked, not just the first."""
+def test_assert_action_construction_sweeps_multiple_entries(subtests: Any) -> None:
     assert_action_construction(
         subtests,
         _greet,
@@ -53,8 +42,7 @@ def test_assert_action_construction_sweeps_multiple_entries(subtests):
     )
 
 
-def test_assert_action_construction_honors_explicit_exception_type(subtests):
-    """Verify that an explicit expected_exception_type overrides the ValidationError default."""
+def test_assert_action_construction_honors_explicit_exception_type(subtests: Any) -> None:
     assert_action_construction(
         subtests,
         _greet,
@@ -62,3 +50,24 @@ def test_assert_action_construction_honors_explicit_exception_type(subtests):
         expected_exception_type=ValidationError,
         verbose=False,
     )
+
+
+def test_exception_types_must_match_the_number_of_calls(subtests: Any) -> None:
+    import pytest
+    from simplibs.actions import SimplibsActionsError, identity
+    from simplibs.actions.testing import assert_action_construction
+
+    with pytest.raises(SimplibsActionsError) as caught:
+        assert_action_construction(subtests, type(identity()), [], expected_exception_type=[TypeError], verbose=False)
+    assert caught.value.error_name == "ACTIONS_TESTING_INVALID_USAGE_ERROR"
+
+
+def test_a_wrong_construction_exception_type_fails(subtests: Any) -> None:
+    with pytest.raises(pytest.fail.Exception):
+        assert_action_construction(
+            subtests,
+            _greet,
+            invalid_init_params=[((), {"prefix": 123})],
+            expected_exception_type=KeyError,
+            verbose=False,
+        )

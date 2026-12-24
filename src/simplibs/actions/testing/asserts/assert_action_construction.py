@@ -3,6 +3,7 @@ from simplibs.sentinels import UNSET
 from simplibs.exception import ValidationError
 from simplibs.exception.testing import assert_function_raises
 # Outers
+from .._validations import raise_invalid_assert_usage
 from ...base_class import Action
 
 
@@ -45,8 +46,10 @@ def assert_action_construction(
     )
 
     if is_sequence and len(expected_exception_type) != len(invalid_init_params):
-        raise ValueError(
-            "expected_exception_type sequence must have the same length as invalid_init_params."
+        raise_invalid_assert_usage(
+            "expected_exception_type",
+            "expected_exception_type sequence must have the same length as invalid_init_params.",
+            "Give one type (or None) per invalid call.",
         )
 
     def make_invalid_call(

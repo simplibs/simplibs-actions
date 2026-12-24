@@ -13,6 +13,8 @@ instances from arbitrary Python callables, functions, or decorated methods.
 | Component        | Type     | Description                                                                     |
 | :--------------- | :------- | :------------------------------------------------------------------------------ |
 | `create_action`  | Function | Public factory and decorator for producing fully-typed, validated `Action`s.    |
+| `_helpers` | Folder | Resolvers and code generators used by the factory. |
+| `_validations` | Folder | Checks of the source function and their cards. |
 
 
 ## Architectural Design Decisions

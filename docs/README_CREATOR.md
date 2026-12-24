@@ -9,6 +9,8 @@ it does not implement. Each real piece of work lives in its own helper, document
 below in the order `create_action` actually calls them.
 
 ```python
+from typing import Any, Callable
+
 def create_action(
     func: Callable[..., Any],
     *,
@@ -16,7 +18,9 @@ def create_action(
     use_validations: bool = True,
     use_logging: bool = True,
     class_name: str | None = None,
+    check_return: bool = False,
     _validate_call: bool = True,
+    # plus four internal hooks of the built-in containers (see README_CONTAINERS)
 ) -> Any:
     ...
 ```
@@ -30,7 +34,6 @@ def create_action(
 • Resolvers
   • [`resolve_param`](#resolve_param)
   • [`resolve_class_name`](#resolve_class_name)
-  • [`unwrap_log_this_and_validate_call`](#unwrap_log_this_and_validate_call)
 • Creators
   • [`create_init_and_slots`](#create_init_and_slots)
   • [`create_call`](#create_call)
@@ -41,6 +44,7 @@ def create_action(
   • [`_describe_annotation`](#_describe_annotation)
 • Validations
   • [`validate_param_kinds`](#validate_param_kinds)
+  • [`validate_param_names`](#validate_param_names)
   • [`validate_params_annotations`](#validate_params_annotations)
   • [`validate_return_annotations`](#validate_return_annotations)
   • [`_verify_type_is_validatable`](#_verify_type_is_validatable)
@@ -48,8 +52,9 @@ def create_action(
   • [`raise_action_instance_error`](#raise_action_instance_error)
   • [`raise_no_parameters`](#raise_no_parameters)
   • [`raise_main_param_not_found`](#raise_main_param_not_found)
+  • [Other diagnostic cards](#other-diagnostic-cards)
 
-[⬅️ Back to main README](../README.md#-create_action)
+[⬅️ Back to main README](../README.md#-creating-actions)
 
 ---
 
@@ -68,7 +73,7 @@ main one (`MyAction(other_param=...)`), and called with the main parameter alone
   parameter. If `func` is already an `Action` subclass, it is returned unchanged;
   if it is an `Action` instance, `raise_action_instance_error` is raised instead.
   If `func` already carries `@validate_call` and/or `@log_this` layers, they are
-  peeled off first (see `unwrap_log_this_and_validate_call`). If `func` is a native
+  peeled off first (`unwrap_call_decorators` of `simplibs-validate`). If `func` is a native
   `async def`, the resulting class is async-native too.
 * `main_param` (*str | None*): Name of the parameter to use as the main pipeline
   input. Defaults to `None`, meaning "the first parameter".
@@ -84,6 +89,8 @@ main one (`MyAction(other_param=...)`), and called with the main parameter alone
 * `class_name` (*str | None*): Explicit name for the generated class. Defaults to
   `func.__name__` converted from `snake_case` to `PascalCase`. Required for callables
   with no usable `__name__` (lambdas, `functools.partial`).
+* `check_return` (*bool*): Also validate what `func` returns against its return annotation.
+  Needs `use_validations=True`. Defaults to `False`.
 * `_validate_call` (*bool*): Internal bypass switch for the `@validate_call` decorator
   applied to `create_action` itself.
 
@@ -94,9 +101,18 @@ main one (`MyAction(other_param=...)`), and called with the main parameter alone
   with the main parameter alone — synchronously (`instance(main_value)`) for a `def`
   source, or via `await instance.acall(main_value)` for an `async def` source.
 
+**Raises:**
+
+* `ParamError`: `func` cannot become an Action (unsupported or reserved parameters,
+  missing or unsupported annotations, unreadable signature, no usable class name), or the
+  options contradict each other. Each of these is also a `SimplibsActionsError`.
+* `ValidationError`: an argument of `create_action` itself has a wrong type.
+
 **Example usage:**
 
 ```python
+from simplibs.actions import create_action
+
 def greet(data: dict, prefix: str = "Hi") -> str:
     return f"{prefix}, {data['name']}!"
 
@@ -107,71 +123,17 @@ Greet(prefix="Hello")({"name": "Ann"})   # -> "Hello, Ann!"
 **Under the hood** *(the orchestration steps, each delegated to its own helper below)*:
 
 ```python
-@validate_call
-def create_action(func, *, main_param=None, use_validations=True, use_logging=True, class_name=None, _validate_call=True):
-    # 1. Pass an already-built Action class straight through
-    if isinstance(func, type) and issubclass(func, Action):
-        return func
-
-    # 2. Reject an Action instance with a clear, dedicated diagnostic
-    if isinstance(func, Action):
-        raise_action_instance_error(func)
-
-    # 3. Peel off any pre-existing @validate_call/@log_this layers
-    _func = unwrap_log_this_and_validate_call(func)
-
-    # 4. Retrieve the signature and its parameters
-    _signature = inspect.signature(_func)
-    _params = list(_signature.parameters.values())
-
-    # 5. Reject unsupported parameter kinds
-    validate_param_kinds(_params, _func)
-
-    # 6. Prepare the data
-    _class_name = resolve_class_name(_func, class_name)
-    _main_param, _other_params = resolve_param(_params, main_param, _func)
-    _return_annotation = _signature.return_annotation
-    _is_async = inspect.iscoroutinefunction(_func)
-
-    # 7. Validate the received annotations, if requested
-    if use_validations:
-        validate_params_annotations(_params, _func)
-        validate_return_annotations(_return_annotation, _func)
-
-    # 8. Build the pieces of the class dict
-    init, slots = create_init_and_slots(_other_params)
-    call, acall = create_call(_main_param, _other_params, _return_annotation, _is_async)
-    act = create_act(_main_param, _other_params, _return_annotation, _func)
-
-    # 9. Name the generated methods after the class, so diagnostics say which action
-    #    failed. Must stay BEFORE validate_call (step 10): functools.wraps copies
-    #    __qualname__ at wrap time, and validate_call builds its error context from it.
-    init.__qualname__ = f"{_class_name}.__init__"
-    call.__qualname__ = f"{_class_name}.__call__"
-    if acall is not None:
-        acall.__qualname__ = f"{_class_name}.acall"
-
-    # 10-12. Apply validation, logging, and turn act into a staticmethod
-    if use_validations:
-        init = validate_call(init)
-        call = validate_call(call)
-        act = validate_call(act)
-        if acall is not None:
-            acall = validate_call(acall)
-    if use_logging:
-        act = log_this(act)
-    act = staticmethod(act)
-
-    # 13-16. Assemble and build the class
-    attrs = {"__doc__": _func.__doc__, "__slots__": slots, "__init__": init,
-             "__call__": call, "act": act, "is_async": _is_async,
-             "_main_name": _main_param.name}
-    if acall is not None:
-        attrs["acall"] = acall
-    if use_validations:
-        attrs["_input_type"] = _main_param.annotation
-        attrs["_output_type"] = _return_annotation
-    return type(_class_name, (Action,), attrs)
+@overload
+def create_action(
+    func: type[Action],
+    *,
+    main_param: str | None = None,
+    use_validations: bool = True,
+    use_logging: bool = True,
+    class_name: str | None = None,
+    check_return: bool = False,
+    _validate_call: bool = True,
+) -> type[Action]: ...
 ```
 
 **Why the generated methods are named here, not inside their creators:** `__init__`,
@@ -220,23 +182,36 @@ reason about "which parameter is main" more than once.
 **Under the hood:**
 
 ```python
-def resolve_param(params, main_name, func):
+def resolve_param(
+    params: list[inspect.Parameter],
+    main_name: str | None,
+    func: Callable,
+) -> tuple[inspect.Parameter, list[inspect.Parameter]]:
+    # 1. Ensure at least one parameter is defined on the function
     if not params:
         raise_no_parameters(func)
 
+    # 2. Default resolution: use the first positional parameter as main
     if main_name is None:
         return params[0], params[1:]
 
-    main_param, other_params = None, []
+    # 3. Initialize parameter mapping containers
+    main_param = None
+    other_params = []
+
+    # 4. Separate the main parameter (matching main_name) from the rest
     for param in params:
         if param.name == main_name:
             main_param = param
         else:
             other_params.append(param)
 
+    # 5. Verify that the requested main parameter name was actually found
     if main_param is None:
         raise_main_param_not_found(main_name, func)
 
+    # 6. Return the resolved main parameter and the remaining ones
+    # noinspection PyTypeChecker
     return main_param, other_params
 ```
 
@@ -267,44 +242,25 @@ can be used with them.
 **Under the hood:**
 
 ```python
-def resolve_class_name(func, class_name):
-    if class_name is not None:
-        return class_name
-    return "".join(part.capitalize() for part in func.__name__.split("_"))
-```
+def resolve_class_name(
+    func: Callable[..., Any],
+    class_name: str | None,
+) -> str:
+    # 1. Use the override class name if explicitly provided
+    name = class_name
 
-[▲ Back to top](#-table-of-contents)
+    # 2. Otherwise derive a PascalCase name from the snake_case function name
+    if name is None:
+        name = "".join(
+            part.capitalize()
+            for part in getattr(func, "__name__", "").split("_")
+        )
 
----
+    # 3. A lambda, a partial or a callable object yields no usable name
+    if not name.isidentifier():
+        raise_invalid_class_name(name)
 
-### `unwrap_log_this_and_validate_call`
-
-Peels off any pre-existing `@validate_call`/`@log_this` layers, in any order or depth,
-until neither decorator's marker remains — preventing double validation/logging when
-`create_action` wraps an already-decorated function.
-
-**Parameters:**
-
-* `func` (*Callable[..., Any]*): The callable to unwrap.
-
-**Returns:**
-
-* `Callable[..., Any]`: The underlying callable, free of both decorators.
-
-**Why a fixed-point loop, not one pass of each unwrap function:** a function decorated
-as `@validate_call` above `@log_this` above another `@validate_call` needs peeling in
-alternation — one pass of each, in a fixed order, would only strip layers of one kind
-stacked contiguously at the very top.
-
-**Under the hood:**
-
-```python
-def unwrap_log_this_and_validate_call(func):
-    while True:
-        unwrapped = unwrap_log_this(unwrap_validate_call(func))
-        if unwrapped is func:
-            return func
-        func = unwrapped
+    return name
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -314,7 +270,9 @@ def unwrap_log_this_and_validate_call(func):
 ## Creators
 
 Each function below builds one real member of the generated class via `exec`-based
-codegen — the same technique `dataclasses` uses to synthesize `__init__`. `act` and
+codegen — the same technique `dataclasses` uses to synthesize `__init__`. Every generated
+function is told that it belongs to a module of `simplibs`, so an error card skips its frame
+and points at the line of the caller. `act` and
 `__init__` take their parameters **keyword-only** (after a bare `*`): they are never
 called positionally anywhere in this architecture, and keyword-only avoids a
 `SyntaxError` whenever a parameter with a default ends up ahead of one without (e.g.
@@ -333,6 +291,10 @@ matching `__slots__` tuple.
 
 * `params` (*list[inspect.Parameter]*): The non-main parameters — everything the
   generated constructor should accept.
+* `check_init` (*Callable | None*): Runs at the end of `__init__`; checks the stored
+  configuration and may normalize it (the containers turn their steps into actions here).
+* `is_async_getter` (*Callable | None*): Asked once, after `check_init`, whether this
+  instance holds an async step. The answer is what `is_async` returns.
 
 **Returns:**
 
@@ -341,29 +303,65 @@ matching `__slots__` tuple.
 **Under the hood:**
 
 ```python
-def create_init_and_slots(params):
-    namespace = {}
-    params_entry = ["self"]
+def create_init_and_slots(
+    params: list[inspect.Parameter],
+    check_init: Callable[[Any], None] | None = None,
+    is_async_getter: Callable[[Any], bool] | None = None,
+) -> tuple[Callable, tuple[str, ...]]:
+    # 1. Prepare accumulators
+    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated"}
+    params_entry: list[str] = ["self"]
     if params:
         params_entry.append("*")
-    slot_names, assignments = [], []
+    slot_names: list[str] = []
+    assignments: list[str] = []
 
+    # 2. Walk through the parameters
     for index, param in enumerate(params):
-        entry = param.name
-        if param.annotation is not EMPTY:
-            namespace[f"_annotation_{index}"] = param.annotation
-            entry += f": _annotation_{index}"
-        if param.default is not EMPTY:
-            namespace[f"_default_{index}"] = param.default
-            entry += f" = _default_{index}"
-        params_entry.append(entry)
-        slot_names.append(param.name)
-        assignments.append(f"    self.{param.name} = {param.name}")
+        # 2.1 Prepare working variables
+        param_name = param.name
+        param_entry = param_name
 
-    source = f"def __init__({', '.join(params_entry)}):\n" + ("\n".join(assignments) or "    pass")
+        # 2.2 Add the annotation to the exec namespace, if present
+        if param.annotation is not EMPTY:
+            annotation_name = f"_annotation_{index}"
+            namespace[annotation_name] = param.annotation
+            param_entry += f": {annotation_name}"
+
+        # 2.3 Add the default value to the exec namespace, if present
+        if param.default is not EMPTY:
+            default_name = f"_default_{index}"
+            namespace[default_name] = param.default
+            param_entry += f" = {default_name}"
+
+        # 2.4 Record the parameter across all three accumulators
+        params_entry.append(param_entry)
+        slot_names.append(param_name)
+        assignments.append(f"    self.{param_name} = {param_name}")
+
+    # 2.5 Let the class check its own configuration once it is stored
+    if check_init is not None:
+        namespace["_check_init"] = check_init
+        assignments.append("    _check_init(self)")
+    # 2.6 Ask once, after the steps are resolved, whether any of them is async
+    if is_async_getter is not None:
+        namespace["_is_async_getter"] = is_async_getter
+        assignments.append("    self._holds_async = _is_async_getter(self)")
+
+    # 3. Build the source text
+    source = (
+        f"def __init__({', '.join(params_entry)}):\n"
+        + ("\n".join(assignments) or "    pass")
+    )
+
+    # 4. Compile the function
     exec(source, namespace)
     generated_init = namespace["__init__"]
+
+    # 5. Attach a generated docstring listing each configuration parameter
     generated_init.__doc__ = build_init_docstring(params)
+
+    # 6. Return the generated objects
     return generated_init, tuple(slot_names)
 ```
 
@@ -390,67 +388,105 @@ Synthesizes `__call__` — and, for an async-sourced action, `acall` too.
   and docstring.
 * `is_async` (*bool*): Whether `act` is a native `async def`. Determines entry point
   generation and `__call__` behavior.
+* `has_async_variant` (*bool*): A second, async implementation exists, so `acall` is
+  generated for it.
+* `is_dynamic` (*bool*): Each instance knows in `self.is_async` whether it holds an async
+  step; if it does, `__call__` refuses.
 
 **Returns:**
 
 * `tuple[Callable[..., Any], Callable[..., Any] | None]`: A `(call, acall)` tuple.
   For synchronous sources (`is_async=False`), `acall` is `None`. For async sources
-  (`is_async=True`), `call` raises a `ParamError` (`ASYNC_ACTION_REQUIRES_ACALL`)
-  immediately, and `acall` is the generated coroutine function.
+  (`is_async=True`), `call` raises a `ParamError` (`ACTIONS_CALL_REQUIRES_ACALL_ERROR`)
+  immediately, and `acall` is the generated coroutine function. A container that holds an
+  async step refuses the sync call in the same way, before any step runs.
 
 **Under the hood:**
 
 ```python
-def create_call(main_param, other_params, return_annotation, is_async):
-    namespace = {}
+def create_call(
+    main_param: inspect.Parameter,
+    other_params: list[inspect.Parameter],
+    return_annotation: Any,
+    is_async: bool,
+    has_async_variant: bool = False,
+    is_dynamic: bool = False,
+) -> tuple[Callable[..., Any], Callable[..., Any] | None]:
+    # 1. Prepare accumulators shared by both generated entry points
+    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated", "_to_thread": asyncio.to_thread}
     main_name = main_param.name
     call_param = main_name
     act_arguments = [f"{main_name}={main_name}"]
 
+    # 2. Prepare the main parameter, keeping its annotation and default
     if main_param.annotation is not EMPTY:
         namespace["_main_annotation"] = main_param.annotation
-        call_param += f": _main_annotation"
+        call_param += ": _main_annotation"
+    has_default = main_param.default is not EMPTY
+    if has_default:
+        namespace["_main_default"] = main_param.default
+        call_param += " = _main_default"
 
+    # 3. Add the parameters already bound on the instance
     for param in other_params:
         act_arguments.append(f"{param.name}=self.{param.name}")
 
+    # 4. Forward the validation bypass flag
     act_arguments.append("_validate_call=_validate_call")
+    arguments = ", ".join(act_arguments)
 
+    # 5. Prepare the return annotation
     call_return = ""
     if return_annotation is not EMPTY:
         namespace["_return_annotation"] = return_annotation
-        call_return = f" -> _return_annotation"
+        call_return = " -> _return_annotation"
 
+    # 6. Generate the shared docstring text once
     docstring = build_call_docstring(main_param, return_annotation)
+    signature = f"(self, {call_param}, *, _validate_call: bool = True){call_return}:\n"
 
-    if not is_async:
-        source = (
-            f"def __call__(self, {call_param}, *, _validate_call: bool = True){call_return}:\n"
-            f"    return self.act({', '.join(act_arguments)})"
+    def build(source: str, name: str, doc: str, extra: dict[str, Any] | None = None) -> Callable[..., Any]:
+        scope = {**namespace, **(extra or {})}
+        exec(source, scope)
+        generated = scope[name]
+        generated.__doc__ = doc
+        return generated
+
+    # 7. Synchronous entry point — an async source can only refuse it
+    if is_async:
+        call = build(
+            f"def __call__{signature}    return _refuse(self)",
+            "__call__",
+            f"{docstring}\n\nRaises:\n    This action wraps an async source function — use `await acall(...)` instead.",
+            {"_refuse": raise_async_action_requires_acall_error},
         )
-        exec(source, namespace)
-        generated_call = namespace["__call__"]
-        generated_call.__doc__ = docstring
-        return generated_call, None
+    elif is_dynamic:
+        call = build(
+            f"def __call__{signature}"
+            f"    if self.is_async:\n        return _refuse(self)\n"
+            f"    return self.act({arguments})",
+            "__call__",
+            docstring,
+            {"_refuse": raise_async_action_requires_acall_error},
+        )
+    else:
+        call = build(f"def __call__{signature}    return self.act({arguments})", "__call__", docstring)
 
-    call_namespace = dict(namespace)
-    call_namespace["_raise_async_action_requires_acall_error"] = raise_async_action_requires_acall_error
-    call_source = (
-        f"def __call__(self, {call_param}, *, _validate_call: bool = True){call_return}:\n"
-        f"    return _raise_async_action_requires_acall_error(self)"
-    )
-    exec(call_source, call_namespace)
-    generated_call = call_namespace["__call__"]
+    # 8. Asynchronous entry point
+    acall = None
+    if is_async or has_async_variant:
+        target = "act" if is_async else "_aact"
+        acall = build(f"async def acall{signature}    return await self.{target}({arguments})", "acall", docstring)
+    elif has_default:
+        # Action.acall requires the argument, so the default needs its own bridge
+        acall = build(
+            f"async def acall{signature}"
+            f"    return await _to_thread(self.__call__, {main_name}, _validate_call=_validate_call)",
+            "acall",
+            docstring,
+        )
 
-    acall_namespace = dict(namespace)
-    acall_source = (
-        f"async def acall(self, {call_param}, *, _validate_call: bool = True){call_return}:\n"
-        f"    return await self.act({', '.join(act_arguments)})"
-    )
-    exec(acall_source, acall_namespace)
-    generated_acall = acall_namespace["acall"]
-
-    return generated_call, generated_acall
+    return call, acall
 ```
 
 > `create_call` generates `__call__` directly, so the class satisfies `Action`'s 
@@ -484,44 +520,82 @@ of the validation bypass mechanism.
 **Under the hood:**
 
 ```python
-def create_act(main_param, other_params, return_annotation, func):
-    namespace = {"__func__": func}
+def create_act(
+    main_param: inspect.Parameter,
+    other_params: list[inspect.Parameter],
+    return_annotation: Any,
+    func: Callable[..., Any],
+) -> Callable[..., Any]:
+    # 1. Prepare accumulators
+    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated", "__func__": func}
     all_params = [main_param, *other_params]
-    params_entry, call_args = [], []
+    params_entry: list[str] = []
+    call_args: list[str] = []
 
+    # 2. Walk through the parameters
     for index, param in enumerate(all_params):
-        entry = param.name
-        if param.annotation is not EMPTY:
-            namespace[f"_annotation_{index}"] = param.annotation
-            entry += f": _annotation_{index}"
-        if param.default is not EMPTY:
-            namespace[f"_default_{index}"] = param.default
-            entry += f" = _default_{index}"
-        params_entry.append(entry)
-        call_args.append(f"{param.name}={param.name}")
+        # 2.1 Prepare working variables
+        param_name = param.name
+        param_entry = param_name
 
+        # 2.2 Add the annotation to the exec namespace, if present
+        if param.annotation is not EMPTY:
+            annotation_name = f"_annotation_{index}"
+            namespace[annotation_name] = param.annotation
+            param_entry += f": {annotation_name}"
+
+        # 2.3 Add the default value to the exec namespace, if present
+        if param.default is not EMPTY:
+            default_name = f"_default_{index}"
+            namespace[default_name] = param.default
+            param_entry += f" = {default_name}"
+
+        # 2.4 Record the parameter across both accumulators
+        params_entry.append(param_entry)
+        call_args.append(f"{param_name}={param_name}")
+
+    # 3. Prepare the return annotation
     return_src = ""
     if return_annotation is not EMPTY:
         namespace["_return_annotation"] = return_annotation
         return_src = " -> _return_annotation"
 
-    is_async = inspect.iscoroutinefunction(func)
+    # 4. Detect whether func is a native coroutine function — determines
+    #    `def` vs `async def`, and whether calling __func__ needs `await`.
+    is_async = is_async_callable(func)
     def_keyword = "async def" if is_async else "def"
     call_prefix = "await " if is_async else ""
 
+    # 5. Build the source text
     source = (
-        f"{def_keyword} act(*, {', '.join(params_entry)}, _validate_call: bool = True){return_src}:\n"
+        f"{def_keyword} act(*, {', '.join(params_entry)}, _validate_call: bool = True)"
+        f"{return_src}:\n"
         f"    return {call_prefix}__func__({', '.join(call_args)})"
     )
+
+    # 6. Compile the function
     exec(source, namespace)
     generated_act = namespace["act"]
+
+    # 7. Carry the source function's own docstring over onto act — act is
+    #    just func wearing a thin validation/logging coat, so func's own
+    #    documentation is the most accurate description available.
     generated_act.__doc__ = func.__doc__
 
+    # 8. Carry the source function's own __name__ over onto act too —
+    #    see design notes for why this matters and why "act" itself
+    #    never appears here. A callable without a __name__ (functools.partial)
+    #    keeps the generated name instead of failing.
     func_name = getattr(func, "__name__", None)
     if func_name:
-        generated_act.__name__ = generated_act.__qualname__ = func_name
+        generated_act.__name__ = func_name
+        generated_act.__qualname__ = func_name
 
+    # 9. Carry the source function's own __module__ over onto act as well —
+    #    exec leaves it None, see design notes for what depends on it.
     generated_act.__module__ = getattr(func, "__module__", None)
+
+    # 10. Return the generated object
     return generated_act
 ```
 
@@ -604,8 +678,7 @@ builders above.
 **Returns:**
 
 * `str | None`: `None` for `EMPTY`; `annotation.__name__` for a plain type (`int` ->
-  `"int"`); `str(annotation)` as a fallback for anything without `__name__` (e.g. a
-  `X | Y` union).
+  `"int"`); `str(annotation)` for a `X | Y` union and for anything without `__name__`.
 
 [▲ Back to top](#-table-of-contents)
 
@@ -626,7 +699,7 @@ main-param/other-params split this architecture relies on.
 
 **Raises:**
 
-* A structured `ParamError` (`UNSUPPORTED_PARAM_KIND`, wrapping `TypeError`) naming the
+* A structured `ParamError` (`ACTIONS_CREATOR_UNSUPPORTED_PARAM_KIND_ERROR`, wrapping `TypeError`) naming the
   first offending parameter.
 
 [▲ Back to top](#-table-of-contents)
@@ -645,7 +718,7 @@ called when `use_validations=True`.
 
 **Raises:**
 
-* A structured `ParamError` (`MISSING_PARAM_ANNOTATION`, wrapping `TypeError`) if any
+* A structured `ParamError` (`ACTIONS_CREATOR_MISSING_PARAM_ANNOTATION_ERROR`, wrapping `TypeError`) if any
   parameter has no annotation at all.
 * Whatever `_verify_type_is_validatable` raises, for any annotation present but
   unsupported.
@@ -665,7 +738,7 @@ The return-value counterpart to `validate_params_annotations`.
 
 **Raises:**
 
-* A structured `ParamError` (`MISSING_RETURN_ANNOTATION`, wrapping `TypeError`) if
+* A structured `ParamError` (`ACTIONS_CREATOR_MISSING_RETURN_ANNOTATION_ERROR`, wrapping `TypeError`) if
   there's no return annotation at all.
 * Whatever `_verify_type_is_validatable` raises, if the return annotation is present
   but unsupported.
@@ -689,8 +762,22 @@ exists.
 
 **Raises:**
 
-* A structured `ParamError` (`UNSUPPORTED_ANNOTATION_TYPE`, wrapping `TypeError`) if
+* A structured `ParamError` (`ACTIONS_CREATOR_UNSUPPORTED_ANNOTATION_ERROR`, wrapping `TypeError`) if
   `simplibs.rules.is_supported_annotation(annotated_type)` returns `False`.
+
+[▲ Back to top](#-table-of-contents)
+
+---
+
+### `validate_param_names`
+
+Refuses parameter names the generated class needs for itself (`self`, `act`, `acall`,
+`is_async`, `resolve_action`, `then`, and configuration names starting with `_`).
+
+**Raises:**
+
+* A structured `ParamError` (`ACTIONS_CREATOR_RESERVED_PARAM_NAME_ERROR`, wrapping
+  `ValueError`).
 
 [▲ Back to top](#-table-of-contents)
 
@@ -706,20 +793,34 @@ independently readable diagnostic.
 ### `raise_action_instance_error`
 
 Called by `create_action` (step 2) when `func` is an already-instantiated `Action`.
-`error_name="ACTION_INSTANCE_NOT_ALLOWED"`, wraps `TypeError`.
+`error_name="ACTIONS_CREATOR_INSTANCE_NOT_ALLOWED_ERROR"`, wraps `TypeError`.
 
 ### `raise_no_parameters`
 
 Called by `resolve_param` when `func` has no parameters at all.
-`error_name="NO_PARAMETERS_FOUND"`, wraps `TypeError`.
+`error_name="ACTIONS_CREATOR_NO_PARAMETERS_ERROR"`, wraps `TypeError`.
 
 ### `raise_main_param_not_found`
 
 Called by `resolve_param` when an explicit `main_param` name matches nothing in
-`func`'s signature. `error_name="MAIN_PARAM_NOT_FOUND"`, wraps `ValueError`.
+`func`'s signature. `error_name="ACTIONS_CREATOR_MAIN_PARAM_NOT_FOUND_ERROR"`, wraps `ValueError`.
 
 [▲ Back to top](#-table-of-contents)
 
 ---
 
-[⬅️ Back to main README](../README.md#-create_action)
+### Other diagnostic cards
+
+| Function | Error name | Wraps | Raised when |
+|---|---|---|---|
+| `raise_check_return_without_validations` | `ACTIONS_CREATOR_CHECK_RETURN_WITHOUT_VALIDATIONS_ERROR` | `ValueError` | `check_return=True` with `use_validations=False` |
+| `raise_reserved_param_name` | `ACTIONS_CREATOR_RESERVED_PARAM_NAME_ERROR` | `ValueError` | A parameter has a reserved name |
+| `raise_unresolvable_annotation` | `ACTIONS_CREATOR_UNRESOLVABLE_ANNOTATION_ERROR` | `TypeError` | An annotation cannot be evaluated |
+| `raise_unreadable_signature` | `ACTIONS_CREATOR_UNREADABLE_SIGNATURE_ERROR` | `ValueError` | `inspect` cannot read the signature (`int`, many C callables) |
+| `raise_invalid_class_name` | `ACTIONS_CREATOR_INVALID_CLASS_NAME_ERROR` | `ValueError` | No usable class name (a lambda or partial without `class_name`) |
+
+[▲ Back to top](#-table-of-contents)
+
+---
+
+[⬅️ Back to main README](../README.md#-creating-actions)

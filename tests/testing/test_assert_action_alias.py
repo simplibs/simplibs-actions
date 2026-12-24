@@ -1,10 +1,11 @@
+from typing import Any
 import pytest
 from simplibs.actions.containers import sequence
 from simplibs.actions.containers.operators.aliases import run_in_sequence
 from simplibs.actions.testing.assert_action_alias import assert_action_alias
 
 
-def test_assert_alias_passes_for_valid_alias(subtests):
+def test_assert_alias_passes_for_valid_alias(subtests: Any) -> None:
     # Arrange
     double = lambda x: x * 2
     increment = lambda x: x + 1
@@ -18,10 +19,11 @@ def test_assert_alias_passes_for_valid_alias(subtests):
         sample_action=action,
         sample_input=5,
         expected_output=11,
+        verbose=False,
     )
 
 
-def test_assert_alias_fails_when_identity_mismatches(subtests):
+def test_assert_alias_fails_when_identity_mismatches(subtests: Any) -> None:
     # Arrange
     def fake_sequence(*args, **kwargs):
         return sequence(*args, **kwargs)
@@ -38,7 +40,7 @@ def test_assert_alias_fails_when_identity_mismatches(subtests):
     assert "is not the exact same object" in str(exc_info.value)
 
 
-def test_assert_alias_fails_when_smoke_test_output_mismatches(subtests):
+def test_assert_alias_fails_when_smoke_test_output_mismatches(subtests: Any) -> None:
     # Arrange
     double = lambda x: x * 2
     action = run_in_sequence(steps=(double,))

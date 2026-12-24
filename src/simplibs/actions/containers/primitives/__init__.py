@@ -16,4 +16,5 @@ data unchanged or injecting fixed values.
 | :--------- | :-------- | :------------------------------------------------------------------------------ |
 | `constant` | Container | Ignores input data and always returns a fixed value.                            |
 | `identity` | Container | No-op pass-through container that returns input data unchanged.                 |
+| `aliases` | Folder | Descriptive second names of these containers. |
 """

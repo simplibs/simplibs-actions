@@ -1,15 +1,12 @@
-"""
-Tests for sequence — chains any number of steps left to right.
-"""
-import pytest
+from typing import Any
+import asyncio
 from simplibs.actions.containers.operators.sequence import sequence
 from simplibs.actions.containers.wrappers.lambda_action import lambda_action
 from simplibs.actions.testing import assert_action
 from simplibs.actions.testing.asserts.assert_action_construction import assert_action_construction
 
 
-def test_sequence_chains_steps_left_to_right(subtests):
-    """Verify that sequence threads data through each step in order."""
+def test_sequence_chains_steps_left_to_right(subtests: Any) -> None:
     strip = lambda_action(func=lambda x: x.strip())
     upper = lambda_action(func=lambda x: x.upper())
 
@@ -21,11 +18,11 @@ def test_sequence_chains_steps_left_to_right(subtests):
         valid_values=["  hello  "],
         expected_outputs=["HELLO"],
         deep_check=False,
+        verbose=False,
     )
 
 
-def test_sequence_accepts_plain_callables_as_steps(subtests):
-    """Verify that sequence resolves plain callables (not just Action instances) via as_action."""
+def test_sequence_accepts_plain_callables_as_steps(subtests: Any) -> None:
     action = sequence(steps=(lambda x: x + 1, lambda x: x * 2))
 
     assert_action(
@@ -34,11 +31,11 @@ def test_sequence_accepts_plain_callables_as_steps(subtests):
         valid_values=[3],
         expected_outputs=[8],
         deep_check=False,
+        verbose=False,
     )
 
 
-def test_sequence_single_step_just_runs_that_step(subtests):
-    """Verify that a sequence of exactly one step runs that one step, nothing more."""
+def test_sequence_single_step_just_runs_that_step(subtests: Any) -> None:
     action = sequence(steps=(lambda x: x * 10,))
 
     assert_action(
@@ -47,12 +44,11 @@ def test_sequence_single_step_just_runs_that_step(subtests):
         valid_values=[4],
         expected_outputs=[40],
         deep_check=False,
+        verbose=False,
     )
 
 
-def test_sequence_rejects_invalid_steps_on_construction(subtests):
-    """Verify that an empty tuple and a non-tuple value are both rejected on construction
-    (the tuple_not_empty contract on the `steps` parameter)."""
+def test_sequence_rejects_invalid_steps_on_construction(subtests: Any) -> None:
     assert_action_construction(
         subtests,
         sequence,
@@ -64,35 +60,35 @@ def test_sequence_rejects_invalid_steps_on_construction(subtests):
     )
 
 
-@pytest.mark.asyncio
-async def test_sequence_acall_chains_async_and_sync_steps():
-    """Verify that acall threads data through mixed async/sync steps in order."""
+def test_sequence_acall_chains_async_and_sync_steps() -> None:
+    async def run() -> None:
+        async def async_strip(x: str) -> str:
+            return x.strip()
 
-    async def async_strip(x: str) -> str:
-        return x.strip()
+        def sync_upper(x: str) -> str:
+            return x.upper()
 
-    def sync_upper(x: str) -> str:
-        return x.upper()
+        async def async_exclaim(x: str) -> str:
+            return f"{x}!"
 
-    async def async_exclaim(x: str) -> str:
-        return f"{x}!"
+        action = sequence(steps=(async_strip, sync_upper, async_exclaim))
 
-    action = sequence(steps=(async_strip, sync_upper, async_exclaim))
+        result = await action.acall("  hello  ")
 
-    result = await action.acall("  hello  ")
+        assert result == "HELLO!"
 
-    assert result == "HELLO!"
+    asyncio.run(run())
 
 
-@pytest.mark.asyncio
-async def test_sequence_acall_single_async_step():
-    """Verify that acall handles a single async step properly."""
+def test_sequence_acall_single_async_step() -> None:
+    async def run() -> None:
+        async def async_double(x: int) -> int:
+            return x * 2
 
-    async def async_double(x: int) -> int:
-        return x * 2
+        action = sequence(steps=(async_double,))
 
-    action = sequence(steps=(async_double,))
+        result = await action.acall(5)
 
-    result = await action.acall(5)
+        assert result == 10
 
-    assert result == 10
+    asyncio.run(run())

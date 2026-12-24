@@ -21,6 +21,7 @@ def to_action(
     use_validations: bool = True,
     use_logging: bool = True,
     class_name: str | None = None,
+    check_return: bool = False,
 ) -> Callable[[Callable[Concatenate[DataT, P], R]], Callable[P, Action]]: ...
 
 
@@ -31,6 +32,7 @@ def to_action(
     use_validations: bool = True,
     use_logging: bool = True,
     class_name: str | None = None,
+    check_return: bool = False,
 ) -> Any:
     """Decorator: turns an ordinary function into an `Action` subclass.
 
@@ -65,6 +67,7 @@ def to_action(
             use_validations=use_validations,
             use_logging=use_logging,
             class_name=class_name,
+            check_return=check_return,
         )
 
     # 2. Bare-decorator form (@to_action, no parentheses) — apply directly

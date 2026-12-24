@@ -18,4 +18,6 @@ and collection iteration within action pipelines.
 | `branch`   | Container | Soft conditional branching (routes data or passes through unchanged).           |
 | `for_each` | Container | Iterative execution (applies an action to each item of an iterable).            |
 | `guard`    | Container | Hard gate verification (passes data if rule holds, otherwise raises).           |
+| `_validations` | Folder | The error cards of this folder. |
+| `aliases` | Folder | Descriptive second names of these containers. |
 """

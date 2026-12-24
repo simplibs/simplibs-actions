@@ -17,4 +17,5 @@ Low-level code generators that dynamically synthesize class methods (`__init__`,
 | `create_act`            | Function | Synthesizes the core `act` method executing the underlying wrapped function.    |
 | `create_call`           | Function | Synthesizes the `__call__` method binding runtime payload to `act`.             |
 | `create_init_and_slots` | Function | Synthesizes `__init__` constructor and `__slots__` tuple for state storage.     |
+| `_tools` | Folder | Docstring builders for the generated methods. |
 """

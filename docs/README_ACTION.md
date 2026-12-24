@@ -36,8 +36,12 @@ alongside its own `__call__`.
 By default, `acall` runs synchronous actions off the main thread using an internal
 to-thread bridge. However, if an `Action` is generated from an `async def` source
 function, calling `__call__` synchronously will raise a structured `ParamError`
-(`ASYNC_ACTION_REQUIRES_ACALL`), preventing accidental un-awaited coroutine leaks and
+(`ACTIONS_CALL_REQUIRES_ACALL_ERROR`), preventing accidental un-awaited coroutine leaks and
 forcing the caller to use `await action.acall(data)`.
+
+**`is_async`** tells which of the two entry points an action needs. It is `True` for an action built
+from an `async def`, and for a container that holds at least one async step. Such a pipeline is
+called only through `acall`; a sync call is refused before any step runs.
 
 Concrete subclasses arise two ways:
 
@@ -81,7 +85,10 @@ base-class level.
 **Example usage:**
 
 ```python
-result = my_action(some_input)
+from simplibs.actions import identity
+
+my_action = identity()
+my_action("some input")   # -> 'some input'
 ```
 
 **Under the hood:**
@@ -89,9 +96,6 @@ result = my_action(some_input)
 ```python
 @abstractmethod
 def __call__(self, data: Any, /) -> Any:
-    """Run this action synchronously over `data` and return the result.
-    Raises ParamError (ASYNC_ACTION_REQUIRES_ACALL) if called on an async action.
-    """    
     raise NotImplementedError
 ```
 
@@ -119,19 +123,21 @@ implementation.
 **Example usage:**
 
 ```python
-result = await my_action.acall(some_input)
+import asyncio
+from simplibs.actions import identity
+
+asyncio.run(identity().acall("some input"))   # -> 'some input'
 ```
 
 **Under the hood:**
 
 ```python
 async def acall(self, data: Any, /) -> Any:
-    """Run this action asynchronously over `data` and return the result."""
     return await asyncio.to_thread(self.__call__, data)
 ```
 
 > **Note on Async-Sourced Actions:** Actions built from `async def` functions set
-> `__call__` to raise a `ParamError` (`ASYNC_ACTION_REQUIRES_ACALL`) if invoked
+> `__call__` to raise a `ParamError` (`ACTIONS_CALL_REQUIRES_ACALL_ERROR`) if invoked
 > synchronously, directing you to use `await action.acall(data)` instead.
 
 [▲ Back to top](#-table-of-contents)
@@ -158,14 +164,25 @@ Chains this action with a subsequent step — the method behind the `>>` operato
 **Example usage:**
 
 ```python
-pipeline = strip_action >> upper_action >> save_action
-pipeline("  hello  ")
+from simplibs.actions import to_action
+
+@to_action
+def strip(data: str) -> str:
+    return data.strip()
+
+@to_action
+def upper(data: str) -> str:
+    return data.upper()
+
+pipeline = strip() >> upper() >> str.split
+pipeline("  hello world  ")   # -> ['HELLO', 'WORLD']
 ```
 
 **Under the hood:**
 
 ```python
 def then(self, next_step: Any) -> "Action":
+    # Local import: breaks the circle base_class -> containers -> base_class
     from ..containers.operators.compose_class import SequenceCompose
     return SequenceCompose.compose(first=self, second=self.resolve_action(next_step))
 
@@ -198,15 +215,25 @@ they run concurrently.
 **Example usage:**
 
 ```python
-both = upper_action & lower_action
-both("Hi")   # -> ("HI", "hi")
+from simplibs.actions import to_action
+
+@to_action
+def strip(data: str) -> str:
+    return data.strip()
+
+@to_action
+def upper(data: str) -> str:
+    return data.upper()
+
+both = upper() & str.lower
+both("Hi")   # -> ('HI', 'hi')
 ```
 
 **Under the hood:**
 
 ```python
 def __and__(self, other: Any) -> "Action":
-    """Runs both actions over identical input data (concurrently only through `acall`): `actionA & actionB`."""
+    # Local import: breaks the circle base_class -> containers -> base_class
     from ..containers.operators.compose_class import ParallelCompose
     return ParallelCompose.compose(first=self, second=self.resolve_action(other))
 ```
@@ -234,14 +261,18 @@ raises, runs `other` instead.
 **Example usage:**
 
 ```python
-resilient = risky_parse | default_value
-resilient(raw_input)   # -> default_value's result, if risky_parse raises
+from simplibs.actions import constant, lambda_action
+
+resilient = lambda_action(func=int) | constant(value=0)
+resilient("7")      # -> 7
+resilient("seven")  # -> 0
 ```
 
 **Under the hood:**
 
 ```python
 def __or__(self, other: Any) -> "Action":
+    # Local import: breaks the circle base_class -> containers -> base_class
     from ..containers.operators import fallback
     return fallback(action=self, on_error=self.resolve_action(other))
 ```
@@ -272,25 +303,27 @@ no duplicated container-construction logic.
 **Example usage:**
 
 ```python
-# is_integer is a Rule, not an Action — this is what makes the following work:
-checked = is_integer >> add_one     # verify, then continue
-parallel_check = is_integer & double  # verify AND run the action over the same data
-fallback_check = is_integer | safe_default
+from simplibs.actions import constant, lambda_action
+from simplibs.rules import is_int
+
+checked = is_int >> lambda_action(func=lambda x: x + 1)   # verify, then continue
+checked(1)          # -> 2
+both = is_int & lambda_action(func=lambda x: x * 2)    # verify and run over the same data
+both(2)             # -> (2, 4)
+safe = is_int | constant(value=0)                      # fall back when the rule fails
+safe("x")           # -> 0
 ```
 
 **Under the hood:**
 
 ```python
 def __rand__(self, other: Any) -> "Action":
-    """Supports `rule & action` — verify AND run the action over the same data."""
     return self.resolve_action(other) & self
 
 def __ror__(self, other: Any) -> "Action":
-    """Supports `rule | action` — verify, or run a fallback action on failure."""
     return self.resolve_action(other) | self
 
 def __rrshift__(self, other: Any) -> "Action":
-    """Supports `rule >> action` — verify the rule, then continue with the action."""
     return self.resolve_action(other) >> self
 ```
 
@@ -324,10 +357,14 @@ parameters (`sequence`'s `steps`, `parallel`'s `branches`, `fallback`'s `action`
 **Example usage:**
 
 ```python
-Action.resolve_action(my_action)        # -> my_action, unchanged
-Action.resolve_action(is_integer)       # -> guard(is_integer)
-Action.resolve_action(lambda x: x + 1)  # -> lambda_action(func=lambda x: x + 1)
-Action.resolve_action(42)               # -> raises (not Action/Rule/callable)
+from simplibs.actions import Action, identity
+from simplibs.rules import is_int
+
+my_action = identity()
+Action.resolve_action(my_action) is my_action   # -> True
+Action.resolve_action(is_int)(1)                # -> 1, wrapped in guard
+Action.resolve_action(lambda x: x + 1)(1)       # -> 2, wrapped in lambda_action
+Action.resolve_action(42)                       # -> raises: not an Action, Rule or callable
 ```
 
 **Under the hood:**
@@ -341,16 +378,22 @@ def resolve_action(obj: Any) -> "Action":
 
     # 2. A Rule instance — wrap it into the hard-gate container
     if isinstance(obj, Rule):
+        # Local import: breaks the circle base_class -> containers -> base_class
         from ..containers.flow_control import guard
         return guard(rule=obj)
 
-    # 3. Any other callable — wrap it into the plain-transformer adapter
+    # 3. An Action class is callable, but it is a forgotten pair of parentheses
+    if isinstance(obj, type) and issubclass(obj, Action):
+        raise_action_class_not_instance(obj)
+
+    # 3.1 Any other callable — wrap it into the plain-transformer adapter
     if callable(obj):
+        # Local import: breaks the circle base_class -> containers -> base_class
         from ..containers.wrappers import lambda_action
         return lambda_action(func=obj)
 
     # 4. Anything else is not a valid Action target
-    return raise_invalid_action_target(obj)
+    raise_invalid_action_target(obj)
 ```
 
 [▲ Back to top](#-table-of-contents)

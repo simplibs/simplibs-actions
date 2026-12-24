@@ -80,7 +80,7 @@ parallelism, side effects, and pipeline primitive building blocks.
 
 | Sub-Package    | Type               | Description                                                                     |
 | :------------- | :----------------- | :------------------------------------------------------------------------------ |
-| `_helpers`     | Internal Helpers   | Private utilities for action normalization, inspection, and sequence unwrapping.|
+| `_commons`     | Internal Helpers   | Action and predicate normalization, and cancelling `gather`.                    |
 | `flow_control` | Public Containers  | Branching (`branch`), iteration (`for_each`), and conditional evaluation (`guard`).|
 | `operators`    | Public Containers  | Main composition containers (`sequence`, `parallel`, `fallback`) and classes.  |
 | `primitives`   | Public Containers  | Fundamental pipeline building blocks (`identity`, `constant`).                  |

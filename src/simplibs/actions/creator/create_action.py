@@ -1,21 +1,26 @@
 import inspect
+from operator import attrgetter
 from typing import Any, Callable, overload, ParamSpec, Concatenate, TypeVar
-from simplibs.validate import validate_call, log_this
+from simplibs.validate import validate_call, log_this, unwrap_call_decorators
 # Outers
 from ..base_class import Action
+from .._commons import is_async_callable
 # Inners
 from ._helpers.resolvers import (
     resolve_class_name,
     resolve_param,
-    unwrap_log_this_and_validate_call,
 )
 from ._helpers.creators import (
     create_init_and_slots,
     create_call,
     create_act,
 )
-from ._helpers.validations import (
+from ._validations import (
     validate_param_kinds,
+    validate_param_names,
+    raise_unresolvable_annotation,
+    raise_unreadable_signature,
+    raise_check_return_without_validations,
     validate_params_annotations,
     validate_return_annotations,
     raise_action_instance_error,
@@ -38,6 +43,7 @@ def create_action(
     use_validations: bool = True,
     use_logging: bool = True,
     class_name: str | None = None,
+    check_return: bool = False,
     _validate_call: bool = True,
 ) -> type[Action]: ...
 
@@ -50,6 +56,7 @@ def create_action(
     use_validations: bool = True,
     use_logging: bool = True,
     class_name: str | None = None,
+    check_return: bool = False,
     _validate_call: bool = True,
 ) -> Callable[P, Action]: ...
 
@@ -66,7 +73,12 @@ def create_action(
     use_validations: bool = True,
     use_logging: bool = True,
     class_name: str | None = None,
+    check_return: bool = False,
     _validate_call: bool = True,
+    _async_func: Callable[..., Any] | None = None,
+    _check_init: Callable[[Any], None] | None = None,
+    _is_async_getter: Callable[[Any], bool] | None = None,
+    _log_exceptions: bool = True,
 ) -> Any:
     """Dynamically build an Action subclass from an ordinary function.
 
@@ -104,6 +116,8 @@ def create_action(
             Defaults to `func.__name__` converted from `snake_case` to
             `PascalCase`. Required for callables with no usable
             `__name__` (lambdas, `functools.partial`).
+        check_return: Also validate what `func` returns against its return
+            annotation. Needs `use_validations=True`.
         _validate_call: Internal bypass switch for the `@validate_call`
             decorator applied to `create_action` itself — not part of
             the function's own behavior.
@@ -116,6 +130,12 @@ def create_action(
         `def` source, or via `await instance.acall(main_value)` for an
         `async def` source (whose synchronous `__call__` raises instead
         — see the design notes).
+
+    Raises:
+        ParamError: `func` cannot become an Action (unsupported or reserved
+            parameters, missing or unsupported annotations, unreadable
+            signature, no usable class name), or the options contradict
+            each other.
     """
 
     # 1. Pass an already-built Action class straight through
@@ -126,11 +146,20 @@ def create_action(
     if isinstance(func, Action):
         raise_action_instance_error(func)
 
+    # 2.1 Refuse an option that could never take effect
+    if check_return and not use_validations:
+        raise_check_return_without_validations()
+
     # 3. Peel off any pre-existing @validate_call/@log_this layers
-    _func = unwrap_log_this_and_validate_call(func)
+    _func = unwrap_call_decorators(func)
 
     # 4. Retrieve the signature and its parameters
-    _signature = inspect.signature(_func)
+    try:
+        _signature = inspect.signature(_func, eval_str=True)
+    except (NameError, AttributeError, SyntaxError) as error:
+        raise_unresolvable_annotation(_func, error)
+    except ValueError as error:
+        raise_unreadable_signature(_func, error)
     _params = list(_signature.parameters.values())
 
     # 5. Reject unsupported parameter kinds
@@ -139,8 +168,9 @@ def create_action(
     # 6. Prepare the data
     _class_name = resolve_class_name(_func, class_name)
     _main_param, _other_params = resolve_param(_params, main_param, _func)
+    validate_param_names(_main_param, _other_params, _func)
     _return_annotation = _signature.return_annotation
-    _is_async = inspect.iscoroutinefunction(_func)
+    _is_async = is_async_callable(_func)
 
     # 7. Validate the received annotations, if requested
     if use_validations:
@@ -148,9 +178,19 @@ def create_action(
         validate_return_annotations(_return_annotation, _func)
 
     # 8. Build the pieces of the class dict
-    init, slots = create_init_and_slots(_other_params)
-    call, acall = create_call(_main_param, _other_params, _return_annotation, _is_async)
+    init, slots = create_init_and_slots(_other_params, _check_init, _is_async_getter)
+    if _is_async_getter:
+        slots += ("_holds_async",)
+    call, acall = create_call(
+        _main_param, _other_params, _return_annotation, _is_async, _async_func is not None,
+        _is_async_getter is not None,
+    )
     act = create_act(_main_param, _other_params, _return_annotation, _func)
+    aact = None
+    if _async_func is not None:
+        aact = create_act(_main_param, _other_params, _return_annotation, _async_func)
+        aact.__name__ = act.__name__
+        aact.__qualname__ = act.__qualname__
 
     # 9. Name the generated methods after the class, so diagnostics say which action
     #    failed. Must stay BEFORE validate_call (step 10): functools.wraps copies
@@ -160,34 +200,40 @@ def create_action(
     if acall is not None:
         acall.__qualname__ = f"{_class_name}.acall"
 
-    # 10. Apply validation to the generated methods
+    # 10. Apply validation to the generated methods. A bridging acall of a sync
+    #     source is left alone: the __call__ it delegates to already validates.
     if use_validations:
         init = validate_call(init)
         call = validate_call(call)
-        act = validate_call(act)
-        if acall is not None:
+        if _is_async or aact is not None:
             acall = validate_call(acall)
 
-    # 11. Apply logging
-    if use_logging:
-        act = log_this(act)
+    # 11. Wrap the act variants, sync and async, in exactly the same layers
+    def wrap(target: Callable[..., Any]) -> staticmethod:
+        if use_validations:
+            target = validate_call(target, check_return=check_return)
+        if use_logging:
+            target = log_this(target, log_exceptions=_log_exceptions)
+        return staticmethod(target)
 
-    # 12. Turn act into a static method
-    act = staticmethod(act)
+    # 12. Keep the module of the source, so logs and reprs name the right place
+    _module = getattr(_func, "__module__", None) or __name__
 
     # 13. Assemble the class dict
     attrs: dict[str, Any] = {
         "__doc__": _func.__doc__,
+        "__module__": _module,
         "__slots__": slots,
         "__init__": init,
         "__call__": call,
-        "act": act,
-        "is_async": _is_async,
+        "act": wrap(act),
+        "is_async": property(attrgetter("_holds_async")) if _is_async_getter else _is_async,
         "_main_name": _main_param.name,
     }
+    if aact is not None:
+        attrs["_aact"] = wrap(aact)
 
-    # 14. Only an async source generates its own acall — a synchronous
-    #      class inherits Action's own default (to-thread bridge) instead.
+    # 14. Without an acall of its own the class inherits Action's to-thread bridge
     if acall is not None:
         attrs["acall"] = acall
 
@@ -208,21 +254,12 @@ def create_action(
 _DESIGN_NOTES = """
 # create_action — synthesizing Action classes from functions
 
-## Structure of `_helpers/`
-This function is deliberately thin — it orchestrates, it does not
-implement. Each real piece of work lives in its own file under
-`_helpers/`:
-* `resolvers/` — `resolve_param` (splits the signature into main +
-  the rest), `resolve_class_name` (names the generated class),
-  `unwrap_log_this_and_validate_call` (normalizes `func` down to its
-  true underlying callable — see its own design notes for why this is
-  needed and how it handles arbitrary decorator stacking).
-* `creators/` — `create_init_and_slots`, `create_call`, `create_act`
-  (the three `exec`-based codegen functions that build the actual class
-  members, each backed by its own `_helpers/` for anything beyond the
-  bare codegen itself — see `creators/_helpers/`).
-* `validations/` — parameter-kind and annotation checks, plus the
-  `raise_*` diagnostic helpers, written in `simplibs-exception` style.
+## Structure of the Factory
+This function orchestrates; the work lies in separate files:
+* `_helpers/resolvers/` — `resolve_param` and `resolve_class_name`.
+* `_helpers/creators/` — `create_init_and_slots`, `create_call`, `create_act`, the
+  `exec`-based generators, with their docstring builders in `_tools/`.
+* `_validations/` — the checks of the source function and their cards.
 
 ## The two Action-input cases, and why they are handled differently
 `func` already being an `Action` **class** is a legitimate, idempotent
@@ -244,33 +281,16 @@ for why a fixed-point loop is needed, rather than one pass of each
 unwrap function) without bloating this file's own notes with something
 that isn't really about `create_action`'s own orchestration.
 
-## `_is_async` — one detection, shared by generators and class attributes
-`inspect.iscoroutinefunction(_func)` is computed exactly once, on the
-already-unwrapped source function, and passed into `create_call` as a
-plain flag. It is also explicitly injected into the generated class dictionary 
-as `is_async`, ensuring that the resulting `Action` subclass cleanly overrides 
-the base class default (`False`) when generated from an `async def` source.
-`create_act` performs the identical check independently on
-the same `_func` (see its own design notes for why the duplication is
-intentional) — both generators are working from the same, single
-unwrapped source, so there is no risk of the two ever disagreeing about
-whether this particular action is async.
+## `is_async` — Fixed per Class or per Instance
+A plain source function decides it once for the whole class. A container passes
+`_is_async_getter`; its answer is stored on the instance at construction, after the
+steps have been turned into actions, and is read by `is_async` and by `__call__`.
 
-## What actually differs for an async source, end to end
-* `act` (from `create_act`) becomes `async def`, `await`-ing `__func__`.
-* `__call__` (from `create_call`) still exists — the abstract contract
-  on `Action` requires it — but raises immediately rather than silently
-  returning an un-awaited coroutine.
-* `acall` (also from `create_call`) is a real, generated coroutine
-  function, assigned onto the class in 14 above. For a
-  synchronous source, `acall` stays `None` here and the class simply
-  inherits `Action`'s own default implementation (the to-thread bridge)
-  — nothing new needs assembling for the overwhelming majority of
-  actions, which remain purely synchronous exactly as before this
-  feature existed.
-* `use_validations`/`use_logging` apply uniformly either way — `acall`
-  gets the same `validate_call` wrapping `call`/`act`/`init` already
-  receive, whenever it exists at all.
+## What Differs for an Async Source
+* `act` is `async def` and awaits `__func__`.
+* `__call__` exists, as `Action` requires, but raises.
+* `acall` is generated; a sync source inherits the bridge of `Action.acall`.
+* `use_validations` and `use_logging` apply to both paths alike.
 
 ## `_input_type`/`_output_type` — conditional on `use_validations`
 These are only ever set inside the `if use_validations:` branch, after

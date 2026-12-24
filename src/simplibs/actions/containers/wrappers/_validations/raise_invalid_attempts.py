@@ -1,5 +1,7 @@
 from typing import NoReturn
 from simplibs.exception import ParamError
+# Outers
+from ....exceptions import SimplibsActionsError
 
 
 def raise_invalid_attempts(attempts: int) -> NoReturn:
@@ -7,7 +9,7 @@ def raise_invalid_attempts(attempts: int) -> NoReturn:
 
     # 1. Raise structured ParamError wrapping a ValueError exception
     raise ParamError(
-        error_name="INVALID_RETRY_ATTEMPTS",
+        error_name="ACTIONS_RETRY_INVALID_ATTEMPTS_ERROR",
         label="attempts",
         value=attempts,
         problem=(
@@ -15,10 +17,8 @@ def raise_invalid_attempts(attempts: int) -> NoReturn:
             "Retry attempts count must be at least 1.",
         ),
         expected="An integer greater than or equal to 1.",
-        how_to_fix=(
-            "Set the attempts parameter to a value of at least 1.",
-        ),
-        exception=ValueError,
+        how_to_fix="Set the attempts parameter to a value of at least 1.",
+        exception=(SimplibsActionsError, ValueError),
     )
 
 

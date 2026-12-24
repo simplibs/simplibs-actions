@@ -61,8 +61,8 @@ to the caller. Fully supports both synchronous and native `async def` actions.
 ## 🧭 Execution Flow
 
 1. **Fail-fast type guard** — `action` must be an `Action` instance.
-2. **Auto-detection of async execution** — reads \action.is_async` 
-   unless `is_async` is explicitly passed.`
+2. **Auto-detection of async execution** — reads `action.is_async`
+   unless `is_async` is explicitly passed.
 3. **Output check** *(if `valid_values` given)* — delegated to
    [`assert_action_output`](#assert_action_output).
 4. **Raises check** *(if `invalid_values` given)* — delegated to
@@ -72,6 +72,7 @@ to the caller. Fully supports both synchronous and native `async def` actions.
      is on.
    * [`assert_action_construction`](#assert_action_construction) — only if both
      `action_class` and `invalid_init_params` are given.
+   * For an async action with `valid_values`: a sync call has to be refused.
 
 [▲ Back to top](#-table-of-contents)
 
@@ -80,34 +81,49 @@ to the caller. Fully supports both synchronous and native `async def` actions.
 ## 🔍 Quick Usage Examples
 
 ```python
-# 1. Full contract sweep: valid + invalid execution, plus deep_check's default checks
-assert_action(
-    subtests,
-    greet_action,
-    valid_values=[{"name": "Ann"}],
-    expected_outputs=["Hi, Ann!"],
-    invalid_values=[{}],
-    expected_exception_type=KeyError,
-)
+from simplibs.actions import to_action
+from simplibs.actions.testing import assert_action
 
-# 2. Async action contract sweep
-assert_action(
-    subtests,
-    async_greet_action,
-    valid_values=[{"name": "Ann"}],
-    expected_outputs=["Hi, Ann!"],
-)
+@to_action
+def greet(data: dict, prefix: str = "Hi") -> str:
+    return f"{prefix}, {data['name']}!"
 
-# 3. Opting into the constructor-guard sweep too
-assert_action(
-    subtests,
-    greet_action,
-    action_class=Greet,
-    invalid_init_params=[((), {"prefix": 123})],
-)
+@to_action
+async def greet_later(data: dict) -> str:
+    return f"Hi, {data['name']}!"
 
-# 4. Basic contract only — skip _input_type/_output_type and construction checks
-assert_action(subtests, identity_action, deep_check=False)
+def test_quick_usage(subtests):
+    # 1. Valid and invalid execution, plus the default checks of deep_check
+    assert_action(
+        subtests,
+        greet(),
+        valid_values=[{"name": "Ann"}],
+        expected_outputs=["Hi, Ann!"],
+        invalid_values=[{}],
+        expected_exception_type=KeyError,
+        verbose=False,
+    )
+
+    # 2. An async action is detected and run through acall
+    assert_action(
+        subtests,
+        greet_later(),
+        valid_values=[{"name": "Ann"}],
+        expected_outputs=["Hi, Ann!"],
+        verbose=False,
+    )
+
+    # 3. The constructor's refusals as well
+    assert_action(
+        subtests,
+        greet(),
+        action_class=greet,
+        invalid_init_params=[((), {"prefix": 123})],
+        verbose=False,
+    )
+
+    # 4. Without the checks of types and construction
+    assert_action(subtests, greet(), deep_check=False, verbose=False)
 ```
 
 [▲ Back to Top](#-assert_action)
@@ -152,6 +168,11 @@ assert_action(subtests, identity_action, deep_check=False)
   and constructor-guard checks described above.
 
 ```python
+from typing import Any, Sequence
+from simplibs.sentinels import UNSET, UnsetType
+from simplibs.exception import ValidationError
+from simplibs.actions import Action
+
 def assert_action(
     subtests: Any,
     action: Action,
@@ -187,6 +208,11 @@ and asynchronous execution (`action.acall`). Not built on top of `assert_functio
 a small, purpose-built blade instead.
 
 ```python
+from typing import Any, Sequence
+from simplibs.sentinels import UNSET, UnsetType
+from simplibs.exception import ValidationError
+from simplibs.actions import Action
+
 def assert_action_output(
     subtests: Any, action: Action,
     valid_values: list[Any], expected_outputs: list[Any],
@@ -200,7 +226,7 @@ confusing off-by-one `IndexError` mid-sweep.
 
 The same goes for options that could never run: `expected_outputs` without `valid_values`,
 `invalid_init_params` without `action_class`, and `expected_input_type`, `expected_output_type`
-or `invalid_init_params` together with `deep_check=False`. They raise `ValueError` before any
+or `invalid_init_params` together with `deep_check=False`. They raise a `ParamError` (`ACTIONS_TESTING_INVALID_USAGE_ERROR`, also a `ValueError`) before any
 check, instead of leaving a test green for the wrong reason.
 
 [▲ Back to top](#-table-of-contents)
@@ -214,6 +240,11 @@ Wraps execution inside zero-arg closures to seamlessly handle both sync calls an
 executions (`asyncio.run(action.acall(val))`) through `simplibs-exception`'s `assert_function_raises`.
 
 ```python
+from typing import Any, Sequence
+from simplibs.sentinels import UNSET, UnsetType
+from simplibs.exception import ValidationError
+from simplibs.actions import Action
+
 def assert_action_raises(
     subtests: Any, action: Action, invalid_values: list[Any],
     *,
@@ -238,6 +269,11 @@ when `use_validations=True`), and optionally matches them against explicit
 expectations.
 
 ```python
+from typing import Any, Sequence
+from simplibs.sentinels import UNSET, UnsetType
+from simplibs.exception import ValidationError
+from simplibs.actions import Action
+
 def assert_action_io_types(
     subtests: Any, action: Action,
     *,
@@ -262,6 +298,11 @@ arguments — the `Action`-level counterpart to `simplibs-rules`' own
 `assert_rule_param_error`.
 
 ```python
+from typing import Any, Sequence
+from simplibs.sentinels import UNSET, UnsetType
+from simplibs.exception import ValidationError
+from simplibs.actions import Action
+
 def assert_action_construction(
     subtests: Any, action_class: type[Action],
     invalid_init_params: list[tuple[tuple[Any, ...], dict[str, Any]]],
@@ -290,22 +331,22 @@ misuse-testing.
 ## 📖 Real-World Example
 
 ```python
-"""Tests for the greet action."""
-from my_pipelines.actions import Greet, greet_action
-
+from simplibs.actions import to_action
 from simplibs.actions.testing import assert_action
 
+@to_action
+def greet(data: dict, prefix: str = "Hi") -> str:
+    return f"{prefix}, {data['name']}!"
 
 def test_greet_contract(subtests):
-    """Verify greet's full execution and construction contract."""
     assert_action(
         subtests,
-        greet_action,
+        greet(),
         valid_values=[{"name": "Ann"}],
         expected_outputs=["Hi, Ann!"],
         invalid_values=[{}],
         expected_exception_type=KeyError,
-        action_class=Greet,
+        action_class=greet,
         invalid_init_params=[((), {"prefix": 123})],
         verbose=False,
     )

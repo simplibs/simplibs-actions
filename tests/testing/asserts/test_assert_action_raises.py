@@ -1,11 +1,4 @@
-"""
-Tests for assert_action_raises — checking that an action raises on invalid input.
-
-NOTE on the values used: `_reciprocal` is annotated `data: float`, so an `int` is rejected by
-validate_call's own type check (ValidationError) before it ever reaches the function body.
-Inputs meant to reach the body (0.0 raising ZeroDivisionError, 2.0 returning normally) are
-therefore floats — with an int, a test would "pass" for the wrong reason.
-"""
+from typing import Any
 import pytest
 
 from simplibs.actions.base_class import Action
@@ -57,8 +50,7 @@ class _NativeAsyncRaising(Action):
 # 1. RAISES CHECK
 # ==============================================================================
 
-def test_assert_action_raises_passes_for_actually_raising_input(subtests):
-    """Verify that an input which really raises the expected type passes the check."""
+def test_assert_action_raises_passes_for_actually_raising_input(subtests: Any) -> None:
     action = _reciprocal()
     assert_action_raises(
         subtests,
@@ -69,10 +61,9 @@ def test_assert_action_raises_passes_for_actually_raising_input(subtests):
     )
 
 
-def test_assert_action_raises_fails_for_non_raising_input(subtests):
-    """Verify that an input which does NOT raise is treated as a failure."""
+def test_assert_action_raises_fails_for_non_raising_input(subtests: Any) -> None:
     action = _reciprocal()
-    with pytest.raises(BaseException):
+    with pytest.raises(pytest.fail.Exception):
         assert_action_raises(
             subtests,
             action,
@@ -82,10 +73,9 @@ def test_assert_action_raises_fails_for_non_raising_input(subtests):
         )
 
 
-def test_assert_action_raises_fails_on_wrong_exception_type(subtests):
-    """Verify that raising the wrong exception type is treated as a failure."""
+def test_assert_action_raises_fails_on_wrong_exception_type(subtests: Any) -> None:
     action = _reciprocal()
-    with pytest.raises(BaseException):
+    with pytest.raises(pytest.fail.Exception):
         assert_action_raises(
             subtests,
             action,
@@ -95,8 +85,7 @@ def test_assert_action_raises_fails_on_wrong_exception_type(subtests):
         )
 
 
-def test_assert_action_raises_without_expected_type_accepts_any_exception(subtests):
-    """Verify that expected_exception_type=None (default) only requires that something is raised."""
+def test_assert_action_raises_without_expected_type_accepts_any_exception(subtests: Any) -> None:
     action = _reciprocal()
     assert_action_raises(subtests, action, invalid_values=[0.0], verbose=False)
 
@@ -105,8 +94,7 @@ def test_assert_action_raises_without_expected_type_accepts_any_exception(subtes
 # 2. expected_exception_type AS A SEQUENCE
 # ==============================================================================
 
-def test_assert_action_raises_supports_per_index_sequence(subtests):
-    """Verify that a Sequence of expected_exception_type is matched index-by-index."""
+def test_assert_action_raises_supports_per_index_sequence(subtests: Any) -> None:
     action = _pick()
 
     assert_action_raises(
@@ -118,8 +106,7 @@ def test_assert_action_raises_supports_per_index_sequence(subtests):
     )
 
 
-def test_assert_action_raises_sequence_none_entry_accepts_any_exception(subtests):
-    """Verify that a None entry in the Sequence skips the type check for that index."""
+def test_assert_action_raises_sequence_none_entry_accepts_any_exception(subtests: Any) -> None:
     action = _pick()
 
     assert_action_raises(
@@ -131,11 +118,10 @@ def test_assert_action_raises_sequence_none_entry_accepts_any_exception(subtests
     )
 
 
-def test_assert_action_raises_sequence_mismatching_entry_fails(subtests):
-    """Verify that a wrong type at one index of the Sequence is a failure."""
+def test_assert_action_raises_sequence_mismatching_entry_fails(subtests: Any) -> None:
     action = _pick()
 
-    with pytest.raises(BaseException):
+    with pytest.raises(pytest.fail.Exception):
         assert_action_raises(
             subtests,
             action,
@@ -145,10 +131,9 @@ def test_assert_action_raises_sequence_mismatching_entry_fails(subtests):
         )
 
 
-def test_assert_action_raises_raises_on_sequence_length_mismatch(subtests):
-    """Verify that a mismatched-length Sequence expected_exception_type raises ValueError up front."""
+def test_assert_action_raises_raises_on_sequence_length_mismatch(subtests: Any) -> None:
     action = _reciprocal()
-    with pytest.raises(ValueError):
+    with pytest.raises(ParamError) as caught:
         assert_action_raises(
             subtests,
             action,
@@ -156,15 +141,14 @@ def test_assert_action_raises_raises_on_sequence_length_mismatch(subtests):
             expected_exception_type=[ZeroDivisionError, TypeError],
             verbose=False,
         )
+    assert caught.value.error_name == "ACTIONS_TESTING_INVALID_USAGE_ERROR"
 
 
 # ==============================================================================
 # 3. ASYNC AUTO-DETECTION (is_async=None reads `action.is_async`)
 # ==============================================================================
 
-def test_assert_action_raises_supports_async_action(subtests):
-    """Verify that assert_action_raises correctly catches exceptions in async actions."""
-
+def test_assert_action_raises_supports_async_action(subtests: Any) -> None:
     @to_action
     async def _async_reciprocal(data: float) -> float:
         if data == 0:
@@ -182,12 +166,10 @@ def test_assert_action_raises_supports_async_action(subtests):
     )
 
 
-def test_assert_action_raises_uses_sync_channel_for_sync_action(subtests):
-    """Verify auto-detection does not route a sync action through acall.
-
-    Regression: `inspect.iscoroutinefunction(action.acall)` is True for EVERY action, because the
-    base `Action.acall` is always `async def`. Detection must read `action.is_async` instead.
-    """
+def test_assert_action_raises_uses_sync_channel_for_sync_action(subtests: Any) -> None:
+    # Verify auto-detection does not route a sync action through acall.
+    # Regression: `inspect.iscoroutinefunction(action.acall)` is True for EVERY action, because the
+    # base `Action.acall` is always `async def`. Detection must read `action.is_async` instead.
     assert_action_raises(
         subtests,
         _SyncOnlyRaising(),
@@ -197,8 +179,7 @@ def test_assert_action_raises_uses_sync_channel_for_sync_action(subtests):
     )
 
 
-def test_assert_action_raises_uses_async_channel_for_flagged_action(subtests):
-    """Verify auto-detection uses acall for a hand-written action flagged `is_async = True`."""
+def test_assert_action_raises_uses_async_channel_for_flagged_action(subtests: Any) -> None:
     assert_action_raises(
         subtests,
         _NativeAsyncRaising(),
@@ -212,9 +193,7 @@ def test_assert_action_raises_uses_async_channel_for_flagged_action(subtests):
 # 4. EXPLICIT is_async OVERRIDE
 # ==============================================================================
 
-def test_assert_action_raises_respects_explicit_is_async_override(subtests):
-    """Verify that is_async parameter can explicitly control the execution mode."""
-
+def test_assert_action_raises_respects_explicit_is_async_override(subtests: Any) -> None:
     @to_action
     async def _async_fail(data: int) -> int:
         raise ValueError("async-fail")
@@ -231,12 +210,7 @@ def test_assert_action_raises_respects_explicit_is_async_override(subtests):
     )
 
 
-def test_assert_action_raises_sync_misuse_guard_on_async_action(subtests):
-    """Verify is_async=False calls an async action synchronously and sees its ParamError guard.
-
-    This is exactly how assert_action verifies the sync-misuse guard under deep_check.
-    """
-
+def test_assert_action_raises_sync_misuse_guard_on_async_action(subtests: Any) -> None:
     @to_action
     async def _async_greet(data: str) -> str:
         return f"Hello {data}"

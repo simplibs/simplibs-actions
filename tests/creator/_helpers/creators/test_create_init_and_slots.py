@@ -1,6 +1,3 @@
-"""
-Tests for create_init_and_slots — synthesized __init__ plus matching __slots__.
-"""
 import inspect
 
 from simplibs.actions.creator._helpers.creators.create_init_and_slots import create_init_and_slots
@@ -10,8 +7,7 @@ def _sample(data: dict, prefix: str = "USR", suffix: str = "END") -> dict:
     return data
 
 
-def test_create_init_and_slots_with_no_params():
-    """Verify that an empty parameter list yields empty slots and a no-op __init__."""
+def test_create_init_and_slots_with_no_params() -> None:
     init, slots = create_init_and_slots([])
 
     assert slots == ()
@@ -22,8 +18,7 @@ def test_create_init_and_slots_with_no_params():
     assert instance is not None
 
 
-def test_create_init_and_slots_binds_params_with_defaults():
-    """Verify that __init__ assigns each parameter onto its matching slot, honoring defaults."""
+def test_create_init_and_slots_binds_params_with_defaults() -> None:
     params = list(inspect.signature(_sample).parameters.values())[1:]  # prefix, suffix
     init, slots = create_init_and_slots(params)
 
@@ -40,8 +35,7 @@ def test_create_init_and_slots_binds_params_with_defaults():
     assert custom_instance.suffix == "STOP"
 
 
-def test_create_init_and_slots_docstring_lists_params():
-    """Verify that the generated __init__ carries a docstring listing its parameters."""
+def test_create_init_and_slots_docstring_lists_params() -> None:
     params = list(inspect.signature(_sample).parameters.values())[1:]
     init, _ = create_init_and_slots(params)
 

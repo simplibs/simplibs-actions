@@ -3,6 +3,7 @@ from typing import Any
 from simplibs.sentinels import UNSET
 from simplibs.exception.testing import maybe_subtest
 # Outers
+from ._validations import raise_invalid_assert_usage
 from ..base_class import Action
 
 
@@ -41,7 +42,11 @@ def assert_action_alias(
             output does not match `expected_output`.
     """
     if (sample_action is None) != (expected_output is UNSET):
-        raise ValueError("sample_action and expected_output must be given together (the smoke test needs both).")
+        raise_invalid_assert_usage(
+            "sample_action",
+            "sample_action and expected_output must be given together (the smoke test needs both).",
+            "Pass both, or neither.",
+        )
 
     alias_name = getattr(alias, "__name__", type(alias).__name__)
     canonical_name = getattr(canonical, "__name__", type(canonical).__name__)

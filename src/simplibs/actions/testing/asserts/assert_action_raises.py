@@ -3,6 +3,7 @@ from typing import Any, Callable, Sequence
 from simplibs.sentinels import UNSET
 from simplibs.exception.testing import assert_function_raises
 # Outers
+from .._validations import raise_invalid_assert_usage
 from ...base_class import Action
 
 
@@ -42,8 +43,10 @@ def assert_action_raises(
     )
 
     if is_sequence and len(expected_exception_type) != len(invalid_values):
-        raise ValueError(
-            "expected_exception_type sequence must have the same length as invalid_values."
+        raise_invalid_assert_usage(
+            "expected_exception_type",
+            "expected_exception_type sequence must have the same length as invalid_values.",
+            "Give one type (or None) per invalid value.",
         )
 
     # Read the flag every Action carries. `Action.acall` is always `async def` (even for a

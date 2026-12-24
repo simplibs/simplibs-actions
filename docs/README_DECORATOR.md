@@ -10,8 +10,11 @@ throughout this library's docs (`guard`, `sequence`, `fallback`, ...) is written
 `create_action`'s keyword options are needed.
 
 ```python
+from typing import Any
+from simplibs.actions import to_action
+
 @to_action
-def guard(data: Any, rule: Any) -> Any:
+def keep(data: Any, rule: Any) -> Any:
     ...
 
 @to_action(class_name="Combine", main_param="note")
@@ -25,7 +28,7 @@ def combine(data: dict, note: str = "") -> str:
 
 * [`to_action`](#to_action)
 
-[⬅️ Back to main README](../README.md#-to_action)
+[⬅️ Back to main README](../README.md#-creating-actions)
 
 ---
 
@@ -41,6 +44,8 @@ keyword arguments, applied to whatever function it decorates:
 * `class_name` (*str | None*): Defaults to `None` — derived from the function's own
   name.
 
+* `check_return` (*bool*): Defaults to `False`; also validates the return value.
+
 **Returns:**
 
 * `type[Action]`, applied bare: the decorated function is replaced in-place by the
@@ -53,48 +58,28 @@ keyword arguments, applied to whatever function it decorates:
 **Example usage:**
 
 ```python
-# Bare form — defaults are fine
+from simplibs.actions import to_action
+
 @to_action
 def double(data: int) -> int:
     return data * 2
 
 double()(21)   # -> 42
 
-# Parametrized form — explicit main_param and class_name
 @to_action(main_param="note", class_name="Combine")
 def combine(data: dict, note: str = "") -> str:
     return f"{note}:{data}"
 
-Combine(data={"x": 1})("tag")   # -> "tag:{'x': 1}"
+combine(data={"x": 1})("tag")   # -> "tag:{'x': 1}"
 ```
 
 **Under the hood:**
 
 ```python
+@overload
 def to_action(
-    func: Callable[..., Any] | None = None,
-    *,
-    main_param: str | None = None,
-    use_validations: bool = True,
-    use_logging: bool = True,
-    class_name: str | None = None,
-) -> Any:
-    # 1. Define the inner decorator that performs the actual conversion
-    def decorator(fn: Callable[..., Any]) -> Callable[..., Action]:
-        return create_action(
-            fn,
-            main_param=main_param,
-            use_validations=use_validations,
-            use_logging=use_logging,
-            class_name=class_name,
-        )
-
-    # 2. Bare-decorator form (@to_action, no parentheses) — apply directly
-    if func is not None:
-        return decorator(func)
-
-    # 3. Parametrized form (@to_action(...)) — return the decorator itself
-    return decorator
+    func: Callable[Concatenate[DataT, P], R], /
+) -> Callable[P, Action]: ...
 ```
 
 `to_action` carries no logic of its own beyond that `func is None` branch —
@@ -110,9 +95,13 @@ parametrized (`@to_action(...)` — no function yet, returning a decorator). One
 overload can't describe both shapes:
 
 ```python
+from typing import Callable, Concatenate, ParamSpec, TypeVar, overload
+from simplibs.actions import Action
+
+P, R, DataT = ParamSpec("P"), TypeVar("R"), TypeVar("DataT")
+
 @overload
 def to_action(func: Callable[Concatenate[DataT, P], R], /) -> Callable[P, Action]: ...
-
 @overload
 def to_action(
     *,
@@ -120,7 +109,9 @@ def to_action(
     use_validations: bool = True,
     use_logging: bool = True,
     class_name: str | None = None,
+    check_return: bool = False,
 ) -> Callable[[Callable[Concatenate[DataT, P], R]], Callable[P, Action]]: ...
+def to_action(func=None, **options): ...
 ```
 
 The first overload matches the bare form and resolves directly to
@@ -136,4 +127,4 @@ behavior actually runs.
 
 ---
 
-[⬅️ Back to main README](../README.md#-to_action)
+[⬅️ Back to main README](../README.md#-creating-actions)

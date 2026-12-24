@@ -34,6 +34,8 @@ library containers, and identity aliases within pytest test suites.
 | `assert_action_io_types`    | Function | Low-level assertion verifying declared input/output type annotations.      |
 | `assert_action_output`      | Function | Low-level assertion verifying deterministic output mapping.                 |
 | `assert_action_raises`      | Function | Low-level assertion verifying exception raising on invalid inputs.          |
+| `_validations` | Folder | The error cards of this folder. |
+| `asserts` | Folder | The single checks `assert_action` is made of. |
 
 
 ## Architectural Design Decisions

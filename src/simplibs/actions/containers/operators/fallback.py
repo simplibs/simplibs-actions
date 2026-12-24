@@ -1,63 +1,71 @@
 from typing import Any
 # Outers
-from ...decorator import to_action
-from .._helpers import as_action
+from ..._commons import is_usage_error
+from ...creator import create_action
+from .._commons import as_action
 
 
-@to_action
 def fallback(
     data: Any,
     action: Any,
     on_error: Any | None = None,
     exceptions: type[BaseException] | tuple[type[BaseException], ...] = Exception,
 ) -> Any:
-    """Tries `action`; on failure either runs `on_error` or returns the original data."""
 
-    # 1. Attempt to execute the primary action over data
+    # 1. Resolve both actions first — a broken pipeline must not look like a failed step
+    primary = as_action(action)
+    secondary = None if on_error is None else as_action(on_error)
+
+    # 2. Attempt to execute the primary action over data
     try:
-        return as_action(action)(data)
+        return primary(data)
 
-    # 2. Catch specified exception types
-    except exceptions:
+    # 3. Catch specified exception types, but never a usage mistake
+    except exceptions as exc:
+        if is_usage_error(exc):
+            raise
 
-        # 2.1 If a fallback action is provided, execute it with data
-        if on_error is not None:
-            fallback_action = as_action(on_error)
-            return fallback_action(data)
-
-        # 2.2 Otherwise safely return original data unchanged
-        return data
+        # 3.1 Run the fallback action, or return the original data unchanged
+        return data if secondary is None else secondary(data)
 
 
-async def _fallback_acall(self, data: Any) -> Any:
-    """Async counterpart of `fallback`'s own body.
+async def _fallback_async(data, action, on_error, exceptions):
+    """The async path of `fallback`."""
 
-    Mirrors the synchronous version's control flow exactly, one line at
-    a time, substituting `await ...acall(...)` for each direct call —
-    see this module's own design notes for why that substitution alone
-    is necessary rather than optional.
-    """
-
-    # 1. Attempt to execute the primary action over data
+    # 1. The same steps as the sync path, awaited
+    primary = as_action(action)
+    secondary = None if on_error is None else as_action(on_error)
     try:
-        return await as_action(self.action).acall(data)
-
-    # 2. Catch specified exception types
-    except self.exceptions:
-
-        # 2.1 If a fallback action is provided, execute it with data
-        if self.on_error is not None:
-            return await as_action(self.on_error).acall(data)
-
-        # 2.2 Otherwise safely return original data unchanged
-        return data
+        return await primary.acall(data)
+    except exceptions as exc:
+        if is_usage_error(exc):
+            raise
+        return data if secondary is None else await secondary.acall(data)
 
 
-# Attach the hand-written async counterpart directly onto the generated class —
-# see design notes for why this can't be derived generically by create_action.
-fallback.acall = _fallback_acall
+def _check(self) -> None:
+    """Turn the configured steps into actions, once; a wrong one fails here."""
 
-fallback = fallback
+    # 1. Store the actions, so no call has to convert them again
+    self.action = as_action(self.action)
+    if self.on_error is not None:
+        self.on_error = as_action(self.on_error)
+
+
+def _is_async(self) -> bool:
+    """True if any of the two actions is async."""
+
+    # 1. The steps are actions already
+    return self.action.is_async or (self.on_error is not None and self.on_error.is_async)
+
+
+fallback = create_action(
+    fallback,
+    _async_func=_fallback_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 """
 Tries `action` over `data`; on failure either runs `on_error` or returns
 the original `data` unchanged.
@@ -116,15 +124,17 @@ grouped as `(a | b) | c` or `a | (b | c)` — sequential try/except is
 naturally associative regardless of nesting depth. No compose_class
 counterpart exists for this reason; there is nothing broken to fix.
 
-## Why `acall` is hand-attached here too
-Same underlying reason as `sequence`/`parallel`: `fallback`'s own source
-function is plain `def`, and `Action`'s default `acall` would run the
-whole try/except inside one thread, calling each child's synchronous
-`__call__` rather than its `.acall(...)` — which would immediately break
-the moment `action` or `on_error` turns out to be built from an
-`async def` source (that child's own `__call__` is designed to raise —
-see `create_call`'s design notes). `_fallback_acall` mirrors the sync
-body exactly, one line at a time, substituting `await ...acall(...)` for
-each direct call — same control flow, same exception handling, just
-async-aware at each step.
+## The Async Path
+`_async_func` gives `create_action` a second implementation that becomes `acall`.
+It mirrors the sync body and awaits each child's `.acall(...)`; the default bridge
+of `Action.acall` would run everything in one worker thread and call the children
+synchronously. A container that holds an async action refuses the sync call, whatever
+the data is.
+
+## Steps Are Stored as Actions
+At construction the values are turned into actions and stored back, so a call converts
+nothing, a wrong value fails early, and `.action` reads the same however the object was
+built. `is_async` is asked once, right after. Assigning to the attribute later is
+not supported: neither the conversion nor `is_async` would be repeated.
+
 """

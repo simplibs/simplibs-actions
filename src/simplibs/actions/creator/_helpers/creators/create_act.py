@@ -1,6 +1,8 @@
 import inspect
 from typing import Any, Callable
 from simplibs.sentinels import EMPTY
+# Outers
+from ...._commons import is_async_callable
 
 
 def create_act(
@@ -28,7 +30,7 @@ def create_act(
     """
 
     # 1. Prepare accumulators
-    namespace: dict[str, Any] = {"__func__": func}
+    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated", "__func__": func}
     all_params = [main_param, *other_params]
     params_entry: list[str] = []
     call_args: list[str] = []
@@ -64,7 +66,7 @@ def create_act(
 
     # 4. Detect whether func is a native coroutine function — determines
     #    `def` vs `async def`, and whether calling __func__ needs `await`.
-    is_async = inspect.iscoroutinefunction(func)
+    is_async = is_async_callable(func)
     def_keyword = "async def" if is_async else "def"
     call_prefix = "await " if is_async else ""
 
@@ -126,7 +128,7 @@ thin, generated coat (extra parameter, static-method binding). Its
 docstring should therefore describe what `func` does, not what `act`
 mechanically does. This is a deliberate contrast with `create_call`/
 `create_init_and_slots`, whose generated docstrings are authored fresh
-(see `creators/_helpers/`) because *their* signatures genuinely differ
+(see `creators/_tools/`) because *their* signatures genuinely differ
 from `func`'s — `act`'s does not, beyond the one added bypass parameter.
 
 ## Why `act.__name__`/`__qualname__` are set to `func.__name__`, not left as `"act"`

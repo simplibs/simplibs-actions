@@ -1,6 +1,4 @@
-"""
-Tests for create_call — synthesized __call__ and acall that delegate into self.act(...).
-"""
+import asyncio
 import inspect
 import pytest
 
@@ -12,8 +10,7 @@ def _sample(data: dict, prefix: str = "USR") -> dict:
     return data
 
 
-def test_create_call_forwards_main_param_and_bound_attributes_to_act():
-    """Verify that __call__ forwards its main argument plus self's bound attributes into self.act(...)."""
+def test_create_call_forwards_main_param_and_bound_attributes_to_act() -> None:
     params = list(inspect.signature(_sample).parameters.values())
     main_param, other_params = params[0], params[1:]
     return_annotation = inspect.signature(_sample).return_annotation
@@ -37,8 +34,7 @@ def test_create_call_forwards_main_param_and_bound_attributes_to_act():
     assert result == captured
 
 
-def test_create_call_docstring_describes_param_and_return_type():
-    """Verify that the generated __call__ carries a docstring naming the param/return types."""
+def test_create_call_docstring_describes_param_and_return_type() -> None:
     params = list(inspect.signature(_sample).parameters.values())
     main_param, other_params = params[0], params[1:]
     return_annotation = inspect.signature(_sample).return_annotation
@@ -49,8 +45,7 @@ def test_create_call_docstring_describes_param_and_return_type():
     assert "dict" in call.__doc__
 
 
-def test_create_call_async_source_call_raises_param_error():
-    """Verify that __call__ generated for an async source function raises ParamError."""
+def test_create_call_async_source_call_raises_param_error() -> None:
     params = list(inspect.signature(_sample).parameters.values())
     main_param, other_params = params[0], params[1:]
     return_annotation = inspect.signature(_sample).return_annotation
@@ -62,31 +57,33 @@ def test_create_call_async_source_call_raises_param_error():
 
     instance = _Dummy()
 
-    with pytest.raises(ParamError):
+    with pytest.raises(ParamError) as caught:
         call(instance, {"name": "Alice"})
+    assert caught.value.error_name == "ACTIONS_CALL_REQUIRES_ACALL_ERROR"
 
 
-@pytest.mark.asyncio
-async def test_create_call_async_source_acall_awaits_act():
-    """Verify that acall generated for an async source function awaits self.act(...)."""
-    params = list(inspect.signature(_sample).parameters.values())
-    main_param, other_params = params[0], params[1:]
-    return_annotation = inspect.signature(_sample).return_annotation
+def test_create_call_async_source_acall_awaits_act() -> None:
+    async def run() -> None:
+        params = list(inspect.signature(_sample).parameters.values())
+        main_param, other_params = params[0], params[1:]
+        return_annotation = inspect.signature(_sample).return_annotation
 
-    call, acall = create_call(main_param, other_params, return_annotation, is_async=True)
-    assert acall is not None
+        call, acall = create_call(main_param, other_params, return_annotation, is_async=True)
+        assert acall is not None
 
-    captured = {}
+        captured = {}
 
-    class _Dummy:
-        prefix = "ADMIN"
+        class _Dummy:
+            prefix = "ADMIN"
 
-        async def act(self, **kwargs):
-            captured.update(kwargs)
-            return kwargs
+            async def act(self, **kwargs):
+                captured.update(kwargs)
+                return kwargs
 
-    instance = _Dummy()
-    result = await acall(instance, {"name": "Alice"})
+        instance = _Dummy()
+        result = await acall(instance, {"name": "Alice"})
 
-    assert captured == {"data": {"name": "Alice"}, "prefix": "ADMIN", "_validate_call": True}
-    assert result == captured
+        assert captured == {"data": {"name": "Alice"}, "prefix": "ADMIN", "_validate_call": True}
+        assert result == captured
+
+    asyncio.run(run())

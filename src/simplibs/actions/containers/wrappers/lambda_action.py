@@ -2,57 +2,64 @@ import asyncio
 import inspect
 from typing import Any, Callable
 # Outers
-from ...decorator import to_action
-from ...creator._helpers.validations import raise_async_action_requires_acall_error
+from ..._commons import is_async_callable
+from ..._validations import raise_async_action_requires_acall_error
+from ...creator import create_action
+from ...base_class import Action
+from ..._validations import raise_action_class_not_instance
 
 
-@to_action
 def lambda_action(
     data: Any,
     func: Callable[[Any], Any]
 ) -> Any:
-    """Adapter for a raw callable that did not originate from `to_action`."""
 
-    # 1. Guard against passing an async callable into synchronous __call__
-    if inspect.iscoroutinefunction(func):
+    # 1. Execute plain synchronous callable
+    result = func(data)
+
+    # 2. `lambda x: fetch(x)` is async without looking like it
+    if inspect.isawaitable(result):
+        if inspect.iscoroutine(result):
+            result.close()
         raise_async_action_requires_acall_error(func)
 
-    # 2. Execute plain synchronous callable
-    return func(data)
+    return result
 
 
-async def _lambda_action_acall(self, data: Any) -> Any:
-    """Async counterpart of `lambda_action`'s own body.
+async def _lambda_action_async(data, func):
+    """The async path of `lambda_action`."""
 
-    `func` here is an arbitrary, per-instance callable supplied at
-    construction time — unlike every other container in this package,
-    its sync/async nature can't be known once and for all when the
-    class itself is built (contrast `create_call`'s `is_async`, decided
-    from the FIXED source function `create_action` was given). Checked
-    at call time instead: a genuinely `async def` `func` is awaited
-    directly, with no thread hop at all; a plain synchronous `func`
-    still gets the safe to-thread bridge.
-    """
+    # 1. A native async callable — await it directly, no thread hop
+    if is_async_callable(func):
+        return await func(data)
 
-    # 1. A native coroutine function — await it directly, no thread hop
-    if inspect.iscoroutinefunction(self.func):
-        return await self.func(data)
-
-    # 2. A plain synchronous callable — bridge it safely via a worker thread
-    return await asyncio.to_thread(self.func, data)
+    # 2. A synchronous callable — bridge it via a worker thread
+    result = await asyncio.to_thread(func, data)
+    return await result if inspect.isawaitable(result) else result
 
 
-def _lambda_action_is_async_getter(self: Any) -> bool:
-    """Dynamic is_async property getter for lambda_action instances."""
-    return inspect.iscoroutinefunction(self.func)
+def _check(self) -> None:
+    """Refuse a wrong configuration at construction."""
+
+    # 1. Fail at construction, not at the first call
+    # An Action class passed without parentheses. Not via as_action: that
+    # would wrap a plain callable into another lambda_action, endlessly.
+    if isinstance(self.func, type) and issubclass(self.func, Action):
+        raise_action_class_not_instance(self.func)
 
 
-# Attach the hand-written async counterpart and dynamic is_async property directly onto the generated class —
-# see design notes for why this can't be derived generically by create_action.
-lambda_action.acall = _lambda_action_acall
-lambda_action.is_async = property(_lambda_action_is_async_getter)
+def _is_async(self) -> bool:
+    """True if the wrapped callable is async."""
 
-lambda_action = lambda_action
+    return is_async_callable(self.func)
+
+
+lambda_action = create_action(
+    lambda_action,
+    _async_func=_lambda_action_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+)
 """
 Adapter that runs a raw, one-off callable as an Action.
 
@@ -73,12 +80,12 @@ intent of being a named, independently documented action. Cheapest, no
 dynamic class synthesis needed for one-off use.
 
 If `func` is a coroutine function, execute this action via
-`await LambdaAction(func=...).acall(data)`. Invoking synchronous `__call__`
+`await lambda_action(func=...).acall(data)`. Invoking synchronous `__call__`
 with an `async def` function will explicitly raise a diagnostic error
 instructing the caller to use `.acall()` instead.
 
 Example:
-    >>> LambdaAction(func=str.strip)("  hi  ")
+    >>> lambda_action(func=str.strip)("  hi  ")
     'hi'
 """
 
@@ -99,33 +106,13 @@ interpretation needed — unlike `Rule` (where `guard` must invent a "gate"
 meaning), `lambda_action` is a plain transformer, so it behaves exactly
 like any other Action under `&`/`|`/`>>`.
 
-## Why `func`'s async-ness is checked dynamically, not at class-build time
-Every other container's `acall` (`branch`, `for_each`, `retry`, `tap`,
-`sequence`, `parallel`, `fallback`) delegates to CHILD `Action`
-instances, each of which already knows its own sync/async nature from
-the moment it was built (`create_action`'s `is_async` detection, fixed
-once for the whole class). `lambda_action` is different: `func` is a
-raw, arbitrary callable — potentially a different one on every instance,
-sync or async, with no `Action` wrapper of its own to have already made
-that determination. 
+## Why the Async Nature of `func` Is Asked per Instance
+`func` is any callable, different on every instance, so `is_async` is decided at
+construction from that instance's `func`. An async one makes the sync call refuse;
+`acall` awaits it directly, while a sync one is bridged to a worker thread.
 
-Consequently, both `acall` and the `is_async` property evaluate 
-`inspect.iscoroutinefunction(self.func)` dynamically:
-* `is_async` is implemented as a property on the generated class, reflecting 
-  whether the specific instance wraps an `async def` coroutine function or a 
-  plain sync callable.
-* `_lambda_action_acall` checks the same condition at call time to decide 
-  whether to `await` directly or use the thread-pool bridge.
-
-## Dynamic sync-guard against un-awaited coroutines
-Previously, passing a native `async def` function into `lambda_action`
-and invoking its synchronous `__call__` would silently return an un-awaited
-coroutine object (`<coroutine object ...>`), leading to deferred runtime
-warnings and subtle bugs during garbage collection.
-
-To guarantee parity with classes generated by `create_action` (where `__call__`
-raises for async sources), `lambda_action` inspects `func` dynamically at
-call time. If `func` is a coroutine function during synchronous execution, it
-immediately calls `raise_async_action_requires_acall_error(func)`, providing a
-clear, instant diagnostic that instructs the caller to use `.acall()` instead.
+## Guard Against Un-Awaited Coroutines
+An async `func` makes `is_async` True, so the generated `__call__` refuses it.
+`lambda x: fetch(x)` does not look async; its result is checked in the body, the
+coroutine is closed and the same card is raised.
 """

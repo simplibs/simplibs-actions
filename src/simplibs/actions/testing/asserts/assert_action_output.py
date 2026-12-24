@@ -2,6 +2,7 @@ import asyncio
 from typing import Any
 from simplibs.exception.testing import maybe_subtest
 # Outers
+from .._validations import raise_invalid_assert_usage
 from ...base_class import Action
 
 
@@ -34,9 +35,11 @@ def assert_action_output(
         ValueError: If valid_values and expected_outputs differ in length.
     """
     if len(valid_values) != len(expected_outputs):
-        raise ValueError(
+        raise_invalid_assert_usage(
+            "expected_outputs",
             "valid_values and expected_outputs must have the same length "
-            f"(got {len(valid_values)} and {len(expected_outputs)})."
+            f"(got {len(valid_values)} and {len(expected_outputs)}).",
+            "Give one expected output per valid value.",
         )
 
     # Read the flag every Action carries. `Action.acall` is always `async def` (even for a

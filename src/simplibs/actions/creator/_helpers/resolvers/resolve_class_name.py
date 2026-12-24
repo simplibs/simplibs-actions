@@ -1,4 +1,6 @@
 from typing import Any, Callable
+# Inners
+from ._validations import raise_invalid_class_name
 
 
 def resolve_class_name(
@@ -18,14 +20,20 @@ def resolve_class_name(
     """
 
     # 1. Use the override class name if explicitly provided
-    if class_name is not None:
-        return class_name
+    name = class_name
 
-    # 2. Derive a PascalCase class name from the snake_case function name
-    return "".join(
-        part.capitalize()
-        for part in func.__name__.split("_")
-    )
+    # 2. Otherwise derive a PascalCase name from the snake_case function name
+    if name is None:
+        name = "".join(
+            part.capitalize()
+            for part in getattr(func, "__name__", "").split("_")
+        )
+
+    # 3. A lambda, a partial or a callable object yields no usable name
+    if not name.isidentifier():
+        raise_invalid_class_name(name)
+
+    return name
 
 
 _DESIGN_NOTES = """

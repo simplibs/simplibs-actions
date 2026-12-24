@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from typing import Any
 from simplibs.rules import Rule
 # Inners
+from .._validations import raise_action_class_not_instance
 from ._validations import raise_invalid_action_target
 
 
@@ -29,6 +30,9 @@ class Action(ABC):
     # absorbed by `Rule.__and__`/`__or__` as a plain predicate — see
     # Rule.py's own design notes for the full rationale.
     __not_rule__ = True
+
+    # Lets the slots of the generated subclasses take effect.
+    __slots__ = ("__weakref__",)
 
     # Flag indicating whether this action is natively asynchronous.
     # Defaults to False for synchronous/hand-written actions.
@@ -65,6 +69,7 @@ class Action(ABC):
 
     def then(self, next_step: Any) -> "Action":
         """Chains this action with a subsequent action, rule, or callable."""
+        # Local import: breaks the circle base_class -> containers -> base_class
         from ..containers.operators.compose_class import SequenceCompose
         return SequenceCompose.compose(first=self, second=self.resolve_action(next_step))
 
@@ -74,11 +79,13 @@ class Action(ABC):
 
     def __and__(self, other: Any) -> "Action":
         """Runs both actions over identical input data (concurrently only through `acall`): `actionA & actionB`."""
+        # Local import: breaks the circle base_class -> containers -> base_class
         from ..containers.operators.compose_class import ParallelCompose
         return ParallelCompose.compose(first=self, second=self.resolve_action(other))
 
     def __or__(self, other: Any) -> "Action":
         """Fallback handling: executes `other` if this action fails: `actionA | actionB`."""
+        # Local import: breaks the circle base_class -> containers -> base_class
         from ..containers.operators import fallback
         return fallback(action=self, on_error=self.resolve_action(other))
 
@@ -132,16 +139,22 @@ class Action(ABC):
 
         # 2. A Rule instance — wrap it into the hard-gate container
         if isinstance(obj, Rule):
+            # Local import: breaks the circle base_class -> containers -> base_class
             from ..containers.flow_control import guard
             return guard(rule=obj)
 
-        # 3. Any other callable — wrap it into the plain-transformer adapter
+        # 3. An Action class is callable, but it is a forgotten pair of parentheses
+        if isinstance(obj, type) and issubclass(obj, Action):
+            raise_action_class_not_instance(obj)
+
+        # 3.1 Any other callable — wrap it into the plain-transformer adapter
         if callable(obj):
+            # Local import: breaks the circle base_class -> containers -> base_class
             from ..containers.wrappers import lambda_action
             return lambda_action(func=obj)
 
         # 4. Anything else is not a valid Action target
-        return raise_invalid_action_target(obj)
+        raise_invalid_action_target(obj)
 
 
 _DESIGN_NOTES = """
@@ -256,4 +269,12 @@ in each container's own module, for the same reason `compose()` lives on
 `SequenceCompose`/`ParallelCompose` rather than here: it's bespoke to
 what each container actually does with its children, not something this
 base class could derive generically.
+
+## Local Import
+The operators and `resolve_action` import their containers inside the method.
+Every container is built by `create_action`, which needs `Action` as the base of
+the class it generates, so a top-level import would form the circle
+`base_class -> containers -> creator -> base_class`. The base class cannot know
+its own operators without naming the containers, so the circle is real and no
+restructuring removes it.
 """

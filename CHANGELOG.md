@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.0.0] - 2026-12-24
+
+First stable release.
+
+### ⚠️ Breaking changes
+
+* **Error names** now have the form `ACTIONS_DOMAIN_..._ERROR`, for example
+  `GUARD_CONDITION_FAILED` is `ACTIONS_GUARD_CONDITION_FAILED_ERROR` and
+  `ASYNC_ACTION_REQUIRES_ACALL` is `ACTIONS_CALL_REQUIRES_ACALL_ERROR`. Code that compares
+  `error_name` has to be updated; the full list is in the README.
+* **A pipeline that holds an async step is run only through `acall`.** A sync call is refused before
+  any step runs, also where the data would not have reached the async step (`branch`, `fallback`,
+  `for_each` over an empty input).
+* **Containers store actions.** `.steps`, `.branches`, `.action`, `.then_branch`, `.else_branch` and
+  `.on_error` hold `Action` instances, turned into actions once at construction.
+
+### ✨ Added
+
+* `ACTIONS_CREATOR_UNREADABLE_SIGNATURE_ERROR` for a callable without a readable signature (`int`),
+  which used to raise a bare `ValueError`.
+
+### 🐛 Fixed
+
+* Generated docstrings name a union as `int | str` on Python 3.14 too, not as `Union`.
+* Error cards raised inside generated methods point at the line of the caller, not at `<string>`.
+
+### 📋 Improved
+
+* Internal folders renamed to follow the layout of the ecosystem (`_commons`, `_validations`, `_tools`).
+* Tests: contracts for every container, whole cards for the raisers, coverage enforced at 100 %,
+  `pytest-asyncio` is no longer needed.
+* Documentation: examples run as written, code excerpts match the sources.
+
+---
+
 ## [0.2.3] - 2026-11-18
 
 ### 🔄 Changed

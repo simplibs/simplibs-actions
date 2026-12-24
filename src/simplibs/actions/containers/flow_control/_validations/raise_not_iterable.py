@@ -1,5 +1,7 @@
 from typing import Any, NoReturn
 from simplibs.exception import ParamError
+# Outers
+from ....exceptions import SimplibsActionsError
 
 
 def raise_not_iterable(data: Any) -> NoReturn:
@@ -7,7 +9,7 @@ def raise_not_iterable(data: Any) -> NoReturn:
 
     # 1. Raise structured ParamError wrapping a TypeError exception
     raise ParamError(
-        error_name="NOT_ITERABLE_DATA",
+        error_name="ACTIONS_FOR_EACH_NOT_ITERABLE_ERROR",
         label="for_each data",
         value=type(data).__name__,
         problem=(
@@ -15,10 +17,8 @@ def raise_not_iterable(data: Any) -> NoReturn:
             "The passed object does not support iteration (missing __iter__).",
         ),
         expected="An iterable object (e.g., list, tuple, set, generator).",
-        how_to_fix=(
-            "Pass a collection or iterable data structure into the for_each container.",
-        ),
-        exception=TypeError,
+        how_to_fix="Pass a collection or iterable data structure into the for_each container.",
+        exception=(SimplibsActionsError, TypeError),
     )
 
 

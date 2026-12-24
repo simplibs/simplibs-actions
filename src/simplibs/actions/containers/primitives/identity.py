@@ -1,32 +1,25 @@
 from typing import Any
 # Outers
-from ...decorator import to_action
+from ...creator import create_action
 
 
-@to_action
 def identity(
     data: Any
 ) -> Any:
-    """No-op — returns data unchanged."""
+
+    # 1. Nothing to do
     return data
 
 
-async def _identity_acall(self, data: Any) -> Any:
-    """Async counterpart of `identity` — returns `data` unchanged.
+async def _identity_async(data):
+    """The async path of `identity`, without a worker thread."""
 
-    A hand-written one-liner rather than `Action`'s default `acall`, so
-    that a no-op action stays a genuine no-op even when awaited: no
-    worker-thread dispatch for work that never does anything in the
-    first place.
-    """
+    # 1. Nothing to do
     return data
 
 
-# Attach the hand-written async counterpart directly onto the generated class —
-# see design notes for why this is worth the one extra line even for a no-op.
-identity.acall = _identity_acall
-
-identity = identity
+# The async variant keeps the async path off the worker thread
+identity = create_action(identity, _async_func=_identity_async, _log_exceptions=False)
 """
 No-op — returns `data` unchanged.
 
@@ -48,7 +41,7 @@ empty step is needed syntactically. Callable both synchronously
 here to bridge.
 
 Example:
-    >>> Identity()(42)
+    >>> identity()(42)
     42
 """
 
@@ -69,16 +62,8 @@ one place in the whole package where the file name and class name did
 not match. The functional style unifies this automatically, since the
 function's own name *is* the resulting action's name.
 
-## Why `acall` is hand-attached, even though the default would be *correct*
-Unlike `branch`/`for_each`/`retry`/`tap`, `Action`'s default `acall`
-(`asyncio.to_thread(self.__call__, data)`) would not be WRONG here —
-`identity` has no child action to mis-await, so nothing would break.
-It would, however, be pure waste: dispatching a worker thread to do
-literally nothing takes measurably longer than doing nothing directly.
-Since `identity` sits at the bottom of the composition chain (a common
-`else_branch`/`on_error` default), and the fix costs exactly one
-trivial line, this is the rare case where the cost/benefit calculus from
-`Action`'s own design notes tips all the way to "obviously worth it" —
-see this file's own docstring for context on why `identity` shows up in
-those positions often enough for the difference to matter.
+## Why There Is an Async Variant
+The default bridge of `Action.acall` would be correct, but it would start a worker
+thread for work that only returns a value.
+
 """

@@ -1,10 +1,11 @@
+import asyncio
 import inspect
 from typing import Any, Callable
 from simplibs.sentinels import EMPTY
 # Outers
-from ..validations import raise_async_action_requires_acall_error
+from ...._validations import raise_async_action_requires_acall_error
 # Inners
-from ._helpers import build_call_docstring
+from ._tools import build_call_docstring
 
 
 def create_call(
@@ -12,47 +13,37 @@ def create_call(
     other_params: list[inspect.Parameter],
     return_annotation: Any,
     is_async: bool,
+    has_async_variant: bool = False,
+    is_dynamic: bool = False,
 ) -> tuple[Callable[..., Any], Callable[..., Any] | None]:
-    """Synthesize `__call__` — and, for an async-sourced action, `acall` too.
+    """Generate `__call__` and, where the class needs its own, `acall`.
 
     Args:
-        main_param: The parameter that becomes the sole real argument
-            (besides `self`) on both generated entry points.
-        other_params: The remaining parameters, read off `self` (already
-            bound there by the generated `__init__`) and forwarded into
-            `self.act(...)`.
-        return_annotation: The source function's return annotation, used
-            to annotate both generated methods' return type and docstring.
-        is_async: Whether `act` (built by `create_act`, from the same
-            source function) is a native `async def`. Determines both
-            which entry points are generated and how `__call__` behaves.
+        main_param: The parameter receiving the pipeline input.
+        other_params: The parameters bound on the instance.
+        return_annotation: The source function's return annotation.
+        is_async: The source function is async, so `__call__` only raises.
+        has_async_variant: A second, async implementation is available as `self._aact`.
+        is_dynamic: Each instance knows in `self.is_async` whether it holds an async step.
 
     Returns:
-        A `(call, acall)` pair.
-        * For a synchronous source (`is_async=False`): `call` is the
-          familiar real `__call__`, delegating straight into
-          `self.act(...)`; `acall` is `None` — the class inherits
-          `Action`'s own default `acall` (a to-thread bridge over
-          `__call__`), exactly as before this feature existed.
-        * For an async source (`is_async=True`): `call` still exists
-          (every `Action` must satisfy the base class's abstract
-          `__call__`), but raises immediately — calling it would
-          otherwise silently return an un-awaited coroutine instead of
-          the real result. `acall` is a real, generated `async def`
-          that `await`s `self.act(...)` directly, with no thread hop.
+        `__call__` and `acall` (None when `Action.acall` is enough).
     """
 
     # 1. Prepare accumulators shared by both generated entry points
-    namespace: dict[str, Any] = {}
+    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated", "_to_thread": asyncio.to_thread}
     main_name = main_param.name
     call_param = main_name
     act_arguments = [f"{main_name}={main_name}"]
 
-    # 2. Prepare the main parameter
+    # 2. Prepare the main parameter, keeping its annotation and default
     if main_param.annotation is not EMPTY:
-        annotation_name = "_main_annotation"
-        namespace[annotation_name] = main_param.annotation
-        call_param += f": {annotation_name}"
+        namespace["_main_annotation"] = main_param.annotation
+        call_param += ": _main_annotation"
+    has_default = main_param.default is not EMPTY
+    if has_default:
+        namespace["_main_default"] = main_param.default
+        call_param += " = _main_default"
 
     # 3. Add the parameters already bound on the instance
     for param in other_params:
@@ -60,6 +51,7 @@ def create_call(
 
     # 4. Forward the validation bypass flag
     act_arguments.append("_validate_call=_validate_call")
+    arguments = ", ".join(act_arguments)
 
     # 5. Prepare the return annotation
     call_return = ""
@@ -67,50 +59,52 @@ def create_call(
         namespace["_return_annotation"] = return_annotation
         call_return = " -> _return_annotation"
 
-    # 6. Generate the shared docstring text once — same parameter/return
-    #    description fits both __call__ and acall equally well
+    # 6. Generate the shared docstring text once
     docstring = build_call_docstring(main_param, return_annotation)
+    signature = f"(self, {call_param}, *, _validate_call: bool = True){call_return}:\n"
 
-    # 7. Synchronous source function — unchanged behavior, no acall generated
-    if not is_async:
-        source = (
-            f"def __call__(self, {call_param}, *, _validate_call: bool = True)"
-            f"{call_return}:\n"
-            f"    return self.act({', '.join(act_arguments)})"
+    def build(source: str, name: str, doc: str, extra: dict[str, Any] | None = None) -> Callable[..., Any]:
+        scope = {**namespace, **(extra or {})}
+        exec(source, scope)
+        generated = scope[name]
+        generated.__doc__ = doc
+        return generated
+
+    # 7. Synchronous entry point — an async source can only refuse it
+    if is_async:
+        call = build(
+            f"def __call__{signature}    return _refuse(self)",
+            "__call__",
+            f"{docstring}\n\nRaises:\n    This action wraps an async source function — use `await acall(...)` instead.",
+            {"_refuse": raise_async_action_requires_acall_error},
         )
-        exec(source, namespace)
-        generated_call = namespace["__call__"]
-        generated_call.__doc__ = docstring
-        return generated_call, None
+    elif is_dynamic:
+        call = build(
+            f"def __call__{signature}"
+            f"    if self.is_async:\n        return _refuse(self)\n"
+            f"    return self.act({arguments})",
+            "__call__",
+            docstring,
+            {"_refuse": raise_async_action_requires_acall_error},
+        )
+    else:
+        call = build(f"def __call__{signature}    return self.act({arguments})", "__call__", docstring)
 
-    # 8. Async source function — __call__ raises; acall does the real work.
-    #    Two separate exec namespaces so each function only carries what
-    #    it actually needs in scope.
-    call_namespace = dict(namespace)
-    call_namespace["_raise_async_action_requires_acall_error"] = raise_async_action_requires_acall_error
-    call_source = (
-        f"def __call__(self, {call_param}, *, _validate_call: bool = True){call_return}:\n"
-        f"    return _raise_async_action_requires_acall_error(self)"
-    )
-    exec(call_source, call_namespace)
-    generated_call = call_namespace["__call__"]
-    generated_call.__doc__ = (
-        f"{docstring}\n\n"
-        "Raises:\n"
-        "    This action wraps an async source function — use `await acall(...)` instead."
-    )
+    # 8. Asynchronous entry point
+    acall = None
+    if is_async or has_async_variant:
+        target = "act" if is_async else "_aact"
+        acall = build(f"async def acall{signature}    return await self.{target}({arguments})", "acall", docstring)
+    elif has_default:
+        # Action.acall requires the argument, so the default needs its own bridge
+        acall = build(
+            f"async def acall{signature}"
+            f"    return await _to_thread(self.__call__, {main_name}, _validate_call=_validate_call)",
+            "acall",
+            docstring,
+        )
 
-    acall_namespace = dict(namespace)
-    acall_source = (
-        f"async def acall(self, {call_param}, *, _validate_call: bool = True){call_return}:\n"
-        f"    return await self.act({', '.join(act_arguments)})"
-    )
-    exec(acall_source, acall_namespace)
-    generated_acall = acall_namespace["acall"]
-    generated_acall.__doc__ = docstring
-
-    # 9. Return both — create_action assigns acall onto the class only when not None
-    return generated_call, generated_acall
+    return call, acall
 
 
 _DESIGN_NOTES = """
@@ -148,28 +142,18 @@ diagnostic exactly at the call site that got it wrong — the same
 philosophy this whole ecosystem applies everywhere else a misuse is
 detectable up front instead of left to surface confusingly downstream.
 
-## Why `is_async` is a passed-in flag, not re-detected here
-`create_act.py` already computes `inspect.iscoroutinefunction(func)` for
-its own `def`/`async def` choice. This file needs the identical answer
-for the identical reason (the source function's own nature), but
-receives it as a parameter from `create_action` rather than importing
-`func` itself and re-deriving it — this file has never needed to know
-`func` directly (it only ever worked with parameter/annotation data),
-and keeping it that way means `create_call` stays focused purely on
-shaping `__call__`/`acall`'s own signatures, with zero risk of the two
-generators ever disagreeing about whether a given source is async.
+## Three Shapes of `__call__`
+An async source always refuses. A container (`is_dynamic`) refuses when the instance
+holds an async step, so the same call behaves the same whatever the data is and no
+step runs before the refusal. Everything else calls `act`.
 
-## Two separate `exec` namespaces for the async branch
-`call_namespace` and `acall_namespace` are independent copies of the
-shared setup (`namespace`), rather than one dict both functions are
-`exec`'d into together. Each generated function only needs its own
-pieces (`__call__` needs the raise-helper, `acall` needs none of that);
-keeping them separate avoids one function accidentally picking up a name
-meant for the other, and keeps each `exec` call's namespace legible on
-its own.
+## One Namespace per Generated Function
+Each function gets its own copy of the shared names. The copy carries `__name__` of
+a `simplibs` module, so an error card skips the generated frame and points at the
+caller.
 
 ## Where the generated docstring comes from
-`build_call_docstring` (in `creators/_helpers/`) does the actual work —
+`build_call_docstring` (in `creators/_tools/`) does the actual work —
 see its own design notes for why this docstring is authored fresh rather
 than copied from `func`, unlike `act` (see `create_act.py`'s notes for
 that contrast). For an async source, the same generated text is reused

@@ -43,17 +43,25 @@ implementation's own full contract battery.
 ## 🔍 Quick Usage Examples
 
 ```python
-# 1. Full check: identity + smoke test
-assert_action_alias(
-    subtests,
-    run_in_sequence, sequence,
-    sample_action=run_in_sequence(steps=(strip, upper)),
-    sample_input="  hi  ",
-    expected_output="HI",
-)
+from simplibs.actions.containers.operators import sequence
+from simplibs.actions.containers.operators.aliases import run_in_sequence
+from simplibs.actions.testing import assert_action_alias
+from simplibs.actions.containers.primitives import identity
+from simplibs.actions.containers.primitives.aliases import pass_through
 
-# 2. Identity only — no smoke test
-assert_action_alias(subtests, pass_through, identity)
+def test_quick_usage(subtests):
+    # 1. Identity and smoke test
+    assert_action_alias(
+        subtests,
+        run_in_sequence, sequence,
+        sample_action=run_in_sequence(steps=(str.strip, str.upper)),
+        sample_input="  hi  ",
+        expected_output="HI",
+        verbose=False,
+    )
+
+    # 2. Identity only
+    assert_action_alias(subtests, pass_through, identity, verbose=False)
 ```
 
 [▲ Back to Top](#-assert_action_alias)
@@ -77,13 +85,17 @@ assert_action_alias(subtests, pass_through, identity)
 * **`expected_output`** (`Any`, default `UNSET`): Expected result of
   `sample_action(sample_input)`. The smoke test only runs when this **and**
   `sample_action` are both given.
-  Giving only one of the two raises `ValueError` (the smoke test would silently not run).
+  Giving only one of the two raises a `ParamError` that is also a `ValueError` (the smoke test would silently not run).
 * **`verbose`** (`bool`, default `True`): Registers each check as an isolated pytest
   subtest.
 * **`intro`** (`str`, default `""`): Prefix for generated subtest names. They read
   `{intro}[alias name] test_alias_is_canonical` and `{intro}[alias name] test_smoke_run`.
 
 ```python
+from typing import Any
+from simplibs.sentinels import UNSET
+from simplibs.actions import Action
+
 def assert_action_alias(
     subtests: Any,
     alias: Any,
@@ -100,16 +112,34 @@ def assert_action_alias(
 **Under the hood:**
 
 ```python
-# 1. Structural identity check
-assert alias is canonical
+    alias_name = getattr(alias, "__name__", type(alias).__name__)
+    canonical_name = getattr(canonical, "__name__", type(canonical).__name__)
+    prefix = f"{intro}[{alias_name}] "
 
-# 2. Optional end-to-end smoke test (a native-async action goes through acall)
-if sample_action is not None:
-    if getattr(sample_action, "is_async", False):
-        result = asyncio.run(sample_action.acall(sample_input))
-    else:
-        result = sample_action(sample_input)
-    assert result == expected_output
+    # 1. Structural Identity Check (alias is canonical)
+    with maybe_subtest(
+        subtests,
+        name=f"{prefix}test_alias_is_canonical",
+        verbose=verbose,
+    ):
+        assert alias is canonical, (
+            f"Alias '{alias_name}' is not the exact same object as '{canonical_name}'."
+        )
+
+    # 2. End-to-End Behavioral Smoke Test (only when sample_action and expected_output are given)
+    if sample_action is not None:
+        with maybe_subtest(
+            subtests,
+            name=f"{prefix}test_smoke_run",
+            verbose=verbose,
+        ):
+            if getattr(sample_action, "is_async", False):
+                result = asyncio.run(sample_action.acall(sample_input))
+            else:
+                result = sample_action(sample_input)
+            assert result == expected_output, (
+                f"Alias action result {result!r} did not match expected output {expected_output!r}."
+            )
 ```
 
 [▲ Back to Top](#-assert_action_alias)
@@ -119,15 +149,11 @@ if sample_action is not None:
 ## 📖 Real-World Example
 
 ```python
-"""Tests for the run_in_sequence alias."""
-from simplibs.actions.containers.operators.aliases import run_in_sequence
 from simplibs.actions.containers.operators import sequence
-
+from simplibs.actions.containers.operators.aliases import run_in_sequence
 from simplibs.actions.testing import assert_action_alias
 
-
 def test_run_in_sequence_is_a_true_alias(subtests):
-    """Verify run_in_sequence is identical to sequence and works end to end."""
     assert_action_alias(
         subtests,
         run_in_sequence, sequence,

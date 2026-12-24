@@ -2,6 +2,7 @@ from typing import Any, Sequence
 from simplibs.sentinels import UNSET, UnsetType
 from simplibs.exception import ParamError, ValidationError
 # Outers
+from ._validations import raise_invalid_assert_usage
 from ..base_class import Action
 # Inners
 from .asserts.assert_action_output import assert_action_output
@@ -75,9 +76,29 @@ def assert_action(
 
     # Guards against checks that would silently never run
     if expected_outputs and not valid_values:
-        raise ValueError("expected_outputs was given without valid_values.")
+        raise_invalid_assert_usage(
+            "expected_outputs",
+            "expected_outputs was given without valid_values.",
+            "Pass valid_values too.",
+        )
     if invalid_init_params and action_class is None:
-        raise ValueError("invalid_init_params requires action_class (the class that is constructed).")
+        raise_invalid_assert_usage(
+            "invalid_init_params",
+            "invalid_init_params requires action_class (the class that is constructed).",
+            "Pass action_class too.",
+        )
+    if action_class is not None and not invalid_init_params:
+        raise_invalid_assert_usage(
+            "action_class",
+            "action_class was given without invalid_init_params.",
+            "Pass invalid_init_params too.",
+        )
+    if expected_exception_type is not None and not invalid_values:
+        raise_invalid_assert_usage(
+            "expected_exception_type",
+            "expected_exception_type was given without invalid_values.",
+            "Pass invalid_values too.",
+        )
     if not deep_check:
         never_run = [
             name
@@ -89,9 +110,10 @@ def assert_action(
             if given
         ]
         if never_run:
-            raise ValueError(
-                f"{', '.join(never_run)} would never be checked with deep_check=False; "
-                f"pass deep_check=True or remove them."
+            raise_invalid_assert_usage(
+                "deep_check",
+                f"{', '.join(never_run)} would never be checked with deep_check=False.",
+                "Pass deep_check=True or remove them.",
             )
 
     action_name = type(action).__name__
@@ -103,7 +125,11 @@ def assert_action(
     # 1. Valid inputs -> expected outputs
     if valid_values:
         if expected_outputs is None:
-            raise ValueError("expected_outputs is required whenever valid_values is given.")
+            raise_invalid_assert_usage(
+                "expected_outputs",
+                "expected_outputs is required whenever valid_values is given.",
+                "Pass one expected output per valid value.",
+            )
 
         assert_action_output(
             subtests,

@@ -1,10 +1,7 @@
-"""
-Tests for create_act — synthesized `act` carrying func's own real signature.
-"""
+import asyncio
 import functools
 import inspect
 
-import pytest
 
 from simplibs.actions.creator._helpers.creators.create_act import create_act
 
@@ -21,8 +18,7 @@ def _build_act(func):
     return create_act(params[0], params[1:], signature.return_annotation, func)
 
 
-def test_create_act_calls_source_function_directly():
-    """Verify that act carries func's exact signature (no extra `self`) and calls func directly."""
+def test_create_act_calls_source_function_directly() -> None:
     act = _build_act(_sample)
 
     result = act(data={"name": "Alice"}, prefix="ADMIN")
@@ -30,15 +26,13 @@ def test_create_act_calls_source_function_directly():
     assert result == {"name": "Alice", "prefix": "ADMIN"}
 
 
-def test_create_act_honors_default_values():
-    """Verify that act preserves func's own default values for non-main parameters."""
+def test_create_act_honors_default_values() -> None:
     act = _build_act(_sample)
 
     assert act(data={"name": "Bob"}) == {"name": "Bob", "prefix": "USR"}
 
 
-def test_create_act_carries_func_metadata():
-    """Verify that act inherits func's docstring and __name__/__qualname__/__module__ (never 'act'/None)."""
+def test_create_act_carries_func_metadata() -> None:
     act = _build_act(_sample)
 
     assert act.__doc__ == _sample.__doc__
@@ -47,20 +41,14 @@ def test_create_act_carries_func_metadata():
     assert act.__module__ == _sample.__module__
 
 
-def test_create_act_module_is_not_none():
-    """Verify act is never left without a module.
-
-    An exec-built function has __module__ = None; log_this then falls back to a logger literally
-    named "unknown", so every generated action would log where no application configures anything.
-    """
+def test_create_act_module_is_not_none() -> None:
+    # Verify act is never left without a module.
+    # An exec-built function has __module__ = None; log_this then falls back to a logger literally
+    # named "unknown", so every generated action would log where no application configures anything.
     assert _build_act(_sample).__module__ is not None
 
 
-def test_create_act_supports_callable_without_name():
-    """Verify a callable with no __name__ (functools.partial) does not break create_act.
-
-    Such an act keeps the generated name "act"; it still carries the callable's module.
-    """
+def test_create_act_supports_callable_without_name() -> None:
     base = functools.partial(_sample, prefix="X")
 
     act = _build_act(base)
@@ -70,25 +58,23 @@ def test_create_act_supports_callable_without_name():
     assert act.__module__ == base.__module__
 
 
-@pytest.mark.asyncio
-async def test_create_act_supports_async_source_function():
-    """Verify that create_act generates an async def act for an async source function."""
+def test_create_act_supports_async_source_function() -> None:
+    async def run() -> None:
+        async def _async_sample(data: dict, prefix: str = "USR") -> dict:
+            """Async prefix-tag a data dict."""
+            return {**data, "prefix": prefix}
 
-    async def _async_sample(data: dict, prefix: str = "USR") -> dict:
-        """Async prefix-tag a data dict."""
-        return {**data, "prefix": prefix}
+        act = _build_act(_async_sample)
 
-    act = _build_act(_async_sample)
+        assert inspect.iscoroutinefunction(act)
 
-    assert inspect.iscoroutinefunction(act)
+        result = await act(data={"name": "Alice"}, prefix="ADMIN")
+        assert result == {"name": "Alice", "prefix": "ADMIN"}
 
-    result = await act(data={"name": "Alice"}, prefix="ADMIN")
-    assert result == {"name": "Alice", "prefix": "ADMIN"}
+    asyncio.run(run())
 
 
-def test_create_act_async_metadata():
-    """Verify that async act preserves docstring and __name__/__qualname__/__module__ of async source function."""
-
+def test_create_act_async_metadata() -> None:
     async def _async_sample(data: dict, prefix: str = "USR") -> dict:
         """Async prefix-tag a data dict."""
         return {**data, "prefix": prefix}

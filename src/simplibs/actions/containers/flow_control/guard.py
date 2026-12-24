@@ -1,17 +1,15 @@
 from typing import Any
 # Outers
-from ...decorator import to_action
-from .._helpers import as_predicate
+from ...creator import create_action
+from .._commons import as_predicate
 # Inners
 from ._validations import raise_guard_failed
 
 
-@to_action
 def guard(
     data: Any,
     rule: Any,
 ) -> Any:
-    """Hard gate: raises if `rule` does not hold for `data`."""
 
     # 1. Normalize rule into a bool-returning predicate
     predicate = as_predicate(rule)
@@ -25,10 +23,17 @@ def guard(
         raise rule.build_exception(data, context="Guard evaluation failed")
 
     # 4. Raise standard structured exception on guard failure
-    return raise_guard_failed(data)
+    raise_guard_failed(data)
 
 
-guard = guard
+def _check(self) -> None:
+    """Refuse a wrong configuration at construction."""
+
+    # 1. Fail at construction, not at the first call
+    as_predicate(self.rule)
+
+
+guard = create_action(guard, _check_init=_check)
 """
 Hard gate — passes `data` through unchanged if `rule` holds, otherwise raises.
 

@@ -1,5 +1,7 @@
 from typing import Any, NoReturn
 from simplibs.exception import ParamError
+# Outers
+from ....exceptions import SimplibsActionsError
 
 
 def raise_guard_failed(data: Any) -> NoReturn:
@@ -7,7 +9,7 @@ def raise_guard_failed(data: Any) -> NoReturn:
 
     # 1. Raise structured ParamError wrapping a ValueError exception
     raise ParamError(
-        error_name="GUARD_CONDITION_FAILED",
+        error_name="ACTIONS_GUARD_CONDITION_FAILED_ERROR",
         label="guard data",
         value=data,
         problem=(
@@ -19,7 +21,7 @@ def raise_guard_failed(data: Any) -> NoReturn:
             "Adjust input data to satisfy the rule condition.",
             "Verify the evaluation logic of the tested predicate.",
         ),
-        exception=ValueError,
+        exception=(SimplibsActionsError, ValueError),
     )
 
 

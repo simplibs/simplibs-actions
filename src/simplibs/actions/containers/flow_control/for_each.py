@@ -1,63 +1,64 @@
-import asyncio
 from typing import Any, Iterable
 # Outers
-from ...decorator import to_action
-from .._helpers import as_action
+from ...creator import create_action
+from .._commons import as_action, gather_or_cancel
 # Inners
 from ._validations import raise_not_iterable
 
 
-@to_action
 def for_each(
     data: Iterable,
     action: Any,
 ) -> list[Any]:
-    """Applies `action` to every item of an iterable input."""
 
-    # 1. Validate that input data is iterable and obtain an iterator
+    # 1. Only obtaining the iterator may report "not iterable"
     try:
         items = iter(data)
     except TypeError:
         raise_not_iterable(data)
 
-    # 2. Normalize the inner action
+    # 2. Apply the inner action to every item
     inner = as_action(action)
-
-    # 3. Apply the inner action to every item in the collection
     return [inner(item) for item in items]
 
 
-async def _for_each_acall(self, data: Iterable) -> list[Any]:
-    """Async counterpart of `for_each`'s own body.
+async def _for_each_async(data, action):
+    """The async path of `for_each`; the items run concurrently."""
 
-    Runs `action` over every item CONCURRENTLY via `asyncio.gather` —
-    same reasoning as `parallel`'s own `acall`: mapping the same action
-    across many independent items is exactly the shape of work async
-    concurrency benefits most, and `asyncio.gather` preserves input
-    order in its results regardless of which item's coroutine actually
-    finishes first.
-    """
-
-    # 1. Validate that input data is iterable, materializing it up front
-    #    (asyncio.gather needs concrete coroutines to schedule, so the
-    #    items must be known before any of them can be awaited)
+    # 1. The same steps as the sync path, awaited
     try:
-        items = list(data)
+        items = iter(data)
     except TypeError:
         raise_not_iterable(data)
 
-    # 2. Normalize the inner action
-    inner = as_action(self.action)
+    # Materialized outside the try, so a TypeError from the person's own
+    # generator keeps its own message
+    items = list(items)
+    inner = as_action(action)
+    return await gather_or_cancel([inner.acall(item) for item in items])
 
-    # 3. Await every item's result concurrently, in the original order
-    return list(await asyncio.gather(*(inner.acall(item) for item in items)))
+
+def _check(self) -> None:
+    """Turn the configured steps into actions, once; a wrong one fails here."""
+
+    # 1. Store the actions, so no call has to convert them again
+    self.action = as_action(self.action)
 
 
-# Attach the hand-written async counterpart directly onto the generated class —
-# see design notes for why this can't be derived generically by create_action.
-for_each.acall = _for_each_acall
+def _is_async(self) -> bool:
+    """True if the wrapped action is async."""
 
-for_each = for_each
+    # 1. The steps are actions already
+    return self.action.is_async
+
+
+for_each = create_action(
+    for_each,
+    _async_func=_for_each_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 """
 Applies `action` to every item of an iterable input.
 
@@ -107,23 +108,24 @@ consistent: lists and other re-iterable containers are processed as before, a
 generator reaches the body untouched and is read lazily, a non-iterable value is
 rejected by the type check.
 
-## Why `acall` is hand-attached, and why it uses `asyncio.gather`
-Same underlying reasoning as `parallel`'s own design notes for why
-`Action`'s default `acall` would be wrong here (it would process the
-whole loop inside one thread, and call each item's raising synchronous
-`__call__` instead of its `.acall(...)`) — and the same positive reason
-to prefer `asyncio.gather` over a plain sequential `await` loop:
-`for_each` over an I/O-bound `action` is architecturally identical to
-`parallel` over I/O-bound branches — many independent invocations of the
-same shape, with no dependency between them — so it gets the identical
-concurrency benefit.
+## The Async Path
+`_async_func` gives `create_action` a second implementation that becomes `acall`.
+It mirrors the sync body and awaits each child's `.acall(...)`; the default bridge
+of `Action.acall` would run everything in one worker thread and call the children
+synchronously. A container that holds an async action refuses the sync call, whatever
+the data is.
+`asyncio.gather` processes the items concurrently. The sync call is refused even
+for an empty input.
 
-## Why `items = list(data)`, not `iter(data)`, in the async path
-The synchronous body only ever needs one item at a time and can stream
-through a lazy iterator. `asyncio.gather` needs every coroutine handed
-to it up front, which means every item must already be known before any
-of them can be awaited — hence materializing the full list first. The
-`TypeError` guard behaves identically either way: a non-iterable `data`
-fails immediately at the `list(data)`/`iter(data)` call itself, before
-any item is ever touched.
+## Steps Are Stored as Actions
+At construction the value is turned into an action and stored back, so a call converts
+nothing, a wrong value fails early, and `.action` reads the same however the object was
+built. `is_async` is asked once, right after. Assigning to the attribute later is
+not supported: neither the conversion nor `is_async` would be repeated.
+
+## Why the Async Path Materializes the Data
+The sync body streams through an iterator one item at a time. `gather` needs every
+coroutine up front, so the async path reads the whole input first. Only `iter(data)`
+stands in the `try`, so a `TypeError` raised inside a generator keeps its own text.
+
 """

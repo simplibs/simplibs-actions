@@ -1,6 +1,3 @@
-"""
-Tests for ParallelCompose — the self-flattening Parallel used by Action.__and__ / `&`.
-"""
 from simplibs.actions.containers.operators.compose_class.ParallelCompose import ParallelCompose
 from simplibs.actions.containers.operators.parallel import parallel
 from simplibs.actions.containers.wrappers.lambda_action import lambda_action
@@ -10,13 +7,11 @@ def _make(fn):
     return lambda_action(func=fn)
 
 
-def test_parallel_compose_is_a_parallel_subclass():
-    """Verify that ParallelCompose is a subclass of parallel (same construction shape)."""
+def test_parallel_compose_is_a_parallel_subclass() -> None:
     assert issubclass(ParallelCompose, parallel)
 
 
-def test_compose_wraps_two_plain_actions_as_two_flat_branches():
-    """Verify that composing two ordinary actions produces exactly two branches, and a flat result."""
+def test_compose_wraps_two_plain_actions_as_two_flat_branches() -> None:
     double = _make(lambda x: x * 2)
     square = _make(lambda x: x * x)
 
@@ -27,8 +22,7 @@ def test_compose_wraps_two_plain_actions_as_two_flat_branches():
     assert composed(3) == (6, 9)
 
 
-def test_compose_flattens_when_left_operand_is_already_composed():
-    """Verify that the real bug this class fixes stays fixed: no nested tuple in the output shape."""
+def test_compose_flattens_when_left_operand_is_already_composed() -> None:
     a = _make(lambda x: x + 1)
     b = _make(lambda x: x * 2)
     c = _make(lambda x: x - 1)
@@ -42,8 +36,7 @@ def test_compose_flattens_when_left_operand_is_already_composed():
     assert abc(3) == (4, 6, 2)
 
 
-def test_compose_flattens_when_right_operand_is_already_composed():
-    """Verify that an existing ParallelCompose as the second operand flattens too."""
+def test_compose_flattens_when_right_operand_is_already_composed() -> None:
     a = _make(lambda x: x + 1)
     b = _make(lambda x: x * 2)
     c = _make(lambda x: x - 1)
@@ -56,8 +49,7 @@ def test_compose_flattens_when_right_operand_is_already_composed():
     assert abc(3) == (4, 6, 2)
 
 
-def test_compose_flattens_when_both_operands_are_already_composed():
-    """Verify that merging two existing ParallelCompose instances produces one flat instance."""
+def test_compose_flattens_when_both_operands_are_already_composed() -> None:
     a = _make(lambda x: x + 1)
     b = _make(lambda x: x * 2)
     c = _make(lambda x: x - 1)
@@ -71,8 +63,7 @@ def test_compose_flattens_when_both_operands_are_already_composed():
     assert abcd.branches == (a, b, c, d)
 
 
-def test_and_operator_end_to_end_produces_one_flat_parallel_compose():
-    """Integration test: composing via `&` (Action.__and__) must go through compose() and stay flat."""
+def test_and_operator_end_to_end_produces_one_flat_parallel_compose() -> None:
     a = _make(lambda x: x + 1)
     b = _make(lambda x: x * 2)
     c = _make(lambda x: x - 1)

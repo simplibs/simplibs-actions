@@ -1,51 +1,49 @@
-import asyncio
-from typing import Any, Annotated
+from typing import Any
 from simplibs.types import tuple_not_empty
 # Outers
-from ...decorator import to_action
-from .._helpers import as_action
-
-tuple_not_empty = Annotated[tuple, tuple_not_empty]
+from ...creator import create_action
+from .._commons import as_action, gather_or_cancel
 
 
-@to_action
 def parallel(
     data: Any,
     branches: tuple_not_empty,
 ) -> tuple[Any, ...]:
-    """Runs N actions over the same data and collects the results (concurrently when awaited through `acall`)."""
 
-    # 1. Map each branch to an Action and execute sequentially over the same input data
-    return tuple(
-        as_action(branch)(data)
-        for branch in branches
-    )
+    # 1. Resolve every branch, then run them one after another over the same data
+    actions = [as_action(branch) for branch in branches]
+    return tuple(action(data) for action in actions)
 
 
-async def _parallel_acall(self, data: Any) -> tuple[Any, ...]:
-    """Async counterpart of `parallel`'s own body.
+async def _parallel_async(data, branches):
+    """The async path of `parallel`; the branches run concurrently."""
 
-    Unlike the synchronous version (which necessarily runs branches one
-    after another), this awaits every branch CONCURRENTLY via
-    `asyncio.gather`, each through its own `.acall(...)` — see this
-    module's own design notes for why this is a genuine behavioral
-    improvement, not just a safely-bridged equivalent of the sync path.
-    """
-
-    # 1. Run every branch concurrently, each resolved via its own acall
-    return tuple(
-        await asyncio.gather(
-            *(as_action(branch).acall(data) for branch in self.branches)
-        )
-    )
+    # 1. The same steps as the sync path, awaited
+    actions = [as_action(branch) for branch in branches]
+    return tuple(await gather_or_cancel([action.acall(data) for action in actions]))
 
 
-# Attach the hand-written async counterpart directly onto the generated
-# class — see design notes for why this can't be derived generically by
-# create_action, the same way ParallelCompose.compose() can't be either.
-parallel.acall = _parallel_acall
+def _check(self) -> None:
+    """Turn the configured steps into actions, once; a wrong one fails here."""
 
-parallel = parallel
+    # 1. Store the actions, so no call has to convert them again
+    self.branches = tuple(as_action(branch) for branch in self.branches)
+
+
+def _is_async(self) -> bool:
+    """True if any branch is async."""
+
+    # 1. The steps are actions already
+    return any(branch.is_async for branch in self.branches)
+
+
+parallel = create_action(
+    parallel,
+    _async_func=_parallel_async,
+    _check_init=_check,
+    _is_async_getter=_is_async,
+    _log_exceptions=False,
+)
 """
 Runs N actions over the same `data`, returning a tuple of results.
 
@@ -93,18 +91,19 @@ flat tuple. `ParallelCompose` (in `compose_class/`) is what
 `parallel` directly only when you deliberately want a fixed,
 non-flattening group of branches as a single unit.
 
-## Why `acall` is hand-attached, and why it uses `asyncio.gather`
-Same underlying reasoning as `sequence`'s own design notes for why
-`Action`'s default to-thread bridge would be wrong here (it would run
-the whole loop inside one thread, and call each child's raising
-synchronous `__call__` instead of its `.acall(...)`) — but `parallel`
-has an additional, POSITIVE reason to hand-write `acall`, not just a
-defect to avoid: `asyncio.gather` gives every branch genuine
-concurrency, something no synchronous `for` loop — nor a single
-to-thread wrapper around one — could ever provide. This is the one
-place in the whole async design where the async path isn't merely "the
-same result, safely bridged" — it is a real behavioral improvement over
-the synchronous `&` whenever the branches are I/O-bound.
+## The Async Path
+`_async_func` gives `create_action` a second implementation that becomes `acall`.
+It mirrors the sync body and awaits each child's `.acall(...)`; the default bridge
+of `Action.acall` would run everything in one worker thread and call the children
+synchronously. A container that holds an async action refuses the sync call, whatever
+the data is.
+`asyncio.gather` runs the branches concurrently, which the sync `&` cannot.
+
+## Steps Are Stored as Actions
+At construction the values are turned into actions and stored back, so a call converts
+nothing, a wrong value fails early, and `.branches` reads the same however the object was
+built. `is_async` is asked once, right after. Assigning to the attribute later is
+not supported: neither the conversion nor `is_async` would be repeated.
 
 ## Why `ParallelCompose` needs no equivalent change of its own
 Same as `SequenceCompose` — inherits `acall` through the normal MRO,

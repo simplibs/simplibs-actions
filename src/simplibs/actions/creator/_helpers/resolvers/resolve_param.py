@@ -1,7 +1,7 @@
 import inspect
 from typing import Callable
 # Inners
-from .validations import raise_no_parameters, raise_main_param_not_found
+from ._validations import raise_no_parameters, raise_main_param_not_found
 
 
 def resolve_param(
@@ -69,7 +69,7 @@ loop below it. The loop only runs when a caller actually asks for a
 specific named parameter to be main.
 
 ## Error delegation
-Both failure cases delegate to dedicated raise-helpers in `validations/`
+Both failure cases delegate to dedicated raise-helpers in `_validations/`
 (`raise_no_parameters`, `raise_main_param_not_found`) rather than raising
 inline — kept consistent with the `simplibs-exception`-based error style
 used across the rest of the ecosystem, rather than ad-hoc `TypeError`/

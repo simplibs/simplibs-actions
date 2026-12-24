@@ -1,10 +1,10 @@
-import pytest
+from typing import Any
 from simplibs.actions.containers.operators.fallback import fallback
 from simplibs.actions.containers.operators.aliases.try_or_fallback import try_or_fallback
 from simplibs.actions.testing.assert_action_alias import assert_action_alias
 
 
-def test_try_or_fallback_is_canonical_alias(subtests):
+def test_try_or_fallback_is_canonical_alias(subtests: Any) -> None:
     # Arrange
     failing_action = lambda x: 1 / 0
     fallback_action = lambda x: x * 2
@@ -18,4 +18,5 @@ def test_try_or_fallback_is_canonical_alias(subtests):
         sample_action=action,
         sample_input=5,
         expected_output=10,
+        verbose=False,
     )
