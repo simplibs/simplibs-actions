@@ -45,6 +45,9 @@ keyword arguments, applied to whatever function it decorates:
   name.
 
 * `check_return` (*bool*): Defaults to `False`; also validates the return value.
+* `exception` (*type[Exception] | tuple[type[Exception], ...] | None*): Defaults to `None`;
+  the marker of your library — see
+  [Marking errors](README_CREATOR.md#marking-errors-with-exception).
 
 **Returns:**
 
@@ -110,6 +113,7 @@ def to_action(
     use_logging: bool = True,
     class_name: str | None = None,
     check_return: bool = False,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
 ) -> Callable[[Callable[Concatenate[DataT, P], R]], Callable[P, Action]]: ...
 def to_action(func=None, **options): ...
 ```

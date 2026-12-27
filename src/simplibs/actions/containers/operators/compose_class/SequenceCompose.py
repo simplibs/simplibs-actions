@@ -3,7 +3,7 @@ from ....base_class import Action
 from ..sequence import sequence
 
 
-class SequenceCompose(sequence):
+class SequenceCompose(sequence):  # type: ignore[misc, valid-type]
     """Self-flattening variant of `sequence`, used internally by `Action.then`.
 
     Composing two actions via `>>` should never nest a Sequence inside

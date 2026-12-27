@@ -1,11 +1,18 @@
 import inspect
 from operator import attrgetter
-from typing import Any, Callable, overload, ParamSpec, Concatenate, TypeVar
-from simplibs.validate import validate_call, log_this, unwrap_call_decorators
+from typing import Any, Callable, cast, overload, ParamSpec, Concatenate, TypeVar
+from simplibs.validate import (
+    validate_call,
+    log_this,
+    get_call_decorator_settings,
+    unwrap_call_decorators,
+)
 # Outers
 from ..base_class import Action
+from ..exceptions import SimplibsActionsError
 from .._commons import is_async_callable
 # Inners
+from ._helpers.decorators import merge_exceptions, wrap_validated
 from ._helpers.resolvers import (
     resolve_class_name,
     resolve_param,
@@ -24,6 +31,11 @@ from ._validations import (
     validate_params_annotations,
     validate_return_annotations,
     raise_action_instance_error,
+    raise_exception_without_effect,
+    raise_empty_exception_tuple,
+    raise_validate_call_without_validations,
+    raise_async_generator,
+    raise_option_on_action_class,
 )
 # Annotations
 P = ParamSpec("P")
@@ -44,6 +56,7 @@ def create_action(
     use_logging: bool = True,
     class_name: str | None = None,
     check_return: bool = False,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
     _validate_call: bool = True,
 ) -> type[Action]: ...
 
@@ -57,6 +70,7 @@ def create_action(
     use_logging: bool = True,
     class_name: str | None = None,
     check_return: bool = False,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
     _validate_call: bool = True,
 ) -> Callable[P, Action]: ...
 
@@ -65,7 +79,7 @@ def create_action(
 # Actual implementation
 # ============================================================================
 
-@validate_call
+@validate_call(exception=SimplibsActionsError)
 def create_action(
     func: Callable[..., Any],
     *,
@@ -74,6 +88,7 @@ def create_action(
     use_logging: bool = True,
     class_name: str | None = None,
     check_return: bool = False,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
     _validate_call: bool = True,
     _async_func: Callable[..., Any] | None = None,
     _check_init: Callable[[Any], None] | None = None,
@@ -118,6 +133,13 @@ def create_action(
             `__name__` (lambdas, `functools.partial`).
         check_return: Also validate what `func` returns against its return
             annotation. Needs `use_validations=True`.
+        exception: An exception class, or a tuple of them, that the
+            errors of the built action can also be caught as, typically the
+            marker class of your library. It is added to every failed
+            validation of its arguments, input and return value, and to the
+            refusal of a sync call of an async action. The error keeps its
+            own class and builtin. Errors raised by `func` itself are not
+            changed.
         _validate_call: Internal bypass switch for the `@validate_call`
             decorator applied to `create_action` itself — not part of
             the function's own behavior.
@@ -136,10 +158,16 @@ def create_action(
             parameters, missing or unsupported annotations, unreadable
             signature, no usable class name), or the options contradict
             each other.
+        ValidationError: An argument of `create_action` has a wrong type.
+            Like every `ParamError` here it is a `SimplibsActionsError`.
     """
 
     # 1. Pass an already-built Action class straight through
     if isinstance(func, type) and issubclass(func, Action):
+        if exception is not None:
+            raise_option_on_action_class("exception", exception)
+        if check_return:
+            raise_option_on_action_class("check_return", check_return)
         return func
 
     # 2. Reject an Action instance with a clear, dedicated diagnostic
@@ -150,8 +178,25 @@ def create_action(
     if check_return and not use_validations:
         raise_check_return_without_validations()
 
+    # 2.2 An empty tuple would mark nothing
+    if exception == ():
+        raise_empty_exception_tuple()
+
     # 3. Peel off any pre-existing @validate_call/@log_this layers
+    _settings = get_call_decorator_settings(func)
     _func = unwrap_call_decorators(func)
+
+    # 3.1 What the peeled layers asked for is applied to the new ones
+    if _settings.validate_call is not None and not use_validations:
+        raise_validate_call_without_validations()
+    _validation = dict(_settings.validate_call or {})
+    _exception = merge_exceptions(_validation.pop("exception", None), exception)
+    _check_return = _validation.pop("check_return", False) or check_return
+    _validation["exception"] = _exception
+
+    # 3.2 An async generator has no result to await
+    if inspect.isasyncgenfunction(_func):
+        raise_async_generator(_func)
 
     # 4. Retrieve the signature and its parameters
     try:
@@ -172,6 +217,10 @@ def create_action(
     _return_annotation = _signature.return_annotation
     _is_async = is_async_callable(_func)
 
+    # 6.1 Without validations only the refusal of a sync call can carry the marker
+    if exception is not None and not use_validations and not (_is_async or _is_async_getter):
+        raise_exception_without_effect(exception)
+
     # 7. Validate the received annotations, if requested
     if use_validations:
         validate_params_annotations(_params, _func)
@@ -183,7 +232,7 @@ def create_action(
         slots += ("_holds_async",)
     call, acall = create_call(
         _main_param, _other_params, _return_annotation, _is_async, _async_func is not None,
-        _is_async_getter is not None,
+        _is_async_getter is not None, _exception,
     )
     act = create_act(_main_param, _other_params, _return_annotation, _func)
     aact = None
@@ -203,17 +252,18 @@ def create_action(
     # 10. Apply validation to the generated methods. A bridging acall of a sync
     #     source is left alone: the __call__ it delegates to already validates.
     if use_validations:
-        init = validate_call(init)
-        call = validate_call(call)
+        init = wrap_validated(init, _validation)
+        call = wrap_validated(call, _validation)
         if _is_async or aact is not None:
-            acall = validate_call(acall)
+            acall = wrap_validated(cast(Callable[..., Any], acall), _validation)
 
     # 11. Wrap the act variants, sync and async, in exactly the same layers
     def wrap(target: Callable[..., Any]) -> staticmethod:
         if use_validations:
-            target = validate_call(target, check_return=check_return)
+            target = wrap_validated(target, {**_validation, "check_return": _check_return})
         if use_logging:
-            target = log_this(target, log_exceptions=_log_exceptions)
+            logging_options = _settings.log_this or {"log_exceptions": _log_exceptions}
+            target = log_this(target, **logging_options)
         return staticmethod(target)
 
     # 12. Keep the module of the source, so logs and reprs name the right place
@@ -326,6 +376,25 @@ the entry points mirror the class.
 
 Only `__qualname__` is set, never `__module__`: a module prefix would claim the class
 lives where the source function does, which it does not.
+
+## `exception=` — the Marker of the Action's Owner
+The factory builds both this library's containers and the actions of other code, so the
+marker follows the owner of the action, not the factory:
+* the containers pass `SimplibsActionsError`;
+* another library passes its own class;
+* without `exception=` the validation errors of an action carry no marker.
+The arguments of `create_action` itself are always marked `SimplibsActionsError`, by the
+decorator above it. The value goes to every generated `validate_call` layer and to the
+refusal of a sync call. A marker on a `@validate_call` of `func` is added to it.
+
+## Settings of the Peeled Layers
+Step 3 reads the settings of `@validate_call` and `@log_this` before it peels them off:
+* `check` and `overrides` are cut to the parameters of each generated function, so an
+  override runs at construction or call time and again in `act`;
+* `check_return` is on when either side asks for it, and markers are joined;
+* the `log_this` settings go to the one logging layer, around `act`; `use_logging=False`
+  still turns logging off;
+* `use_validations=False` with a `validate_call` layer is refused.
 
 ## Why `create_action` decorates itself with `@validate_call`
 Dogfooding — `create_action`'s own parameters are exactly the kind of

@@ -108,7 +108,8 @@ def __call__(self, data: Any, /) -> Any:
 Async entry point for executing an action asynchronously.
 
 For synchronous actions, the base `Action` provides a default implementation that
-runs `__call__` in an async thread pool (`asyncio.to_thread`). For actions generated
+runs `__call__` in an async thread pool (`asyncio.to_thread`). A `StopIteration` from it ends with `ACTIONS_STOP_ITERATION_ERROR`, where
+plain `asyncio` would wait forever. For actions generated
 from an `async def` function, `acall` directly awaits the underlying asynchronous
 implementation.
 
@@ -133,7 +134,7 @@ asyncio.run(identity().acall("some input"))   # -> 'some input'
 
 ```python
 async def acall(self, data: Any, /) -> Any:
-    return await asyncio.to_thread(self.__call__, data)
+    return await to_thread(self.__call__, data)
 ```
 
 > **Note on Async-Sourced Actions:** Actions built from `async def` functions set

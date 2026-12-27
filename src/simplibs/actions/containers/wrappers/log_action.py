@@ -1,16 +1,44 @@
 from typing import Any, Callable
 # Outers
 from ..._commons import is_async_callable
-from ...creator import create_action
 # Inners
 from ._validations import raise_async_logger
+from .._commons import container
 
 
+def _check(self) -> None:
+    """Refuse a wrong configuration at construction."""
+
+    # 1. Fail at construction, not at the first call
+    if is_async_callable(self.logger):
+        raise_async_logger(self.logger)
+
+
+@container(_check_init=_check)
 def log_action(
     data: Any,
     logger: Callable[[Any], None],
     message: str | None = None,
 ) -> Any:
+    """
+    Logs `data` at one point in a pipeline and passes it through unchanged.
+
+    Init Params:
+        logger (Callable[[Any], None]): Receives the message/data to log.
+        message (str | None): Optional label prefixed to the logged value.
+
+    Main Param:
+        data (Any): The value observed and passed through.
+
+    Output:
+        Any: The same `data`, unchanged.
+
+    Observes and logs data flowing through a specific step in a pipeline without
+    modifying the data stream.
+
+    Example:
+        >>> log_action(logger=print, message="after parse")(parsed)
+    """
 
     # 1. Log with custom message prefix if provided
     if message:
@@ -22,36 +50,6 @@ def log_action(
 
     # 3. Pass original data through unchanged
     return data
-
-
-def _check(self) -> None:
-    """Refuse a wrong configuration at construction."""
-
-    # 1. Fail at construction, not at the first call
-    if is_async_callable(self.logger):
-        raise_async_logger(self.logger)
-
-
-log_action = create_action(log_action, _check_init=_check)
-"""
-Logs `data` at one point in a pipeline and passes it through unchanged.
-
-Init Params:
-    logger (Callable[[Any], None]): Receives the message/data to log.
-    message (str | None): Optional label prefixed to the logged value.
-
-Main Param:
-    data (Any): The value observed and passed through.
-
-Output:
-    Any: The same `data`, unchanged.
-
-Observes and logs data flowing through a specific step in a pipeline without
-modifying the data stream.
-
-Example:
-    >>> log_action(logger=print, message="after parse")(parsed)
-"""
 
 
 _DESIGN_NOTES = """

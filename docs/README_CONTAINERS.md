@@ -3,10 +3,27 @@
 The `containers` package holds every built-in `Action` — the ready-made pipeline steps
 that ship with this library, from single-purpose primitives (`identity`, `constant`) to
 the composed containers `Action`'s own operators (`>>`, `&`, `|`) build under the hood
-(`SequenceCompose`, `ParallelCompose`, `fallback`). Every container here is built the
-same two ways described in `Action`'s own documentation: generated from a plain function
-via `@to_action` (nearly all of them), or hand-written where generation alone can't
-express the needed behavior (`SequenceCompose`, `ParallelCompose`).
+(`SequenceCompose`, `ParallelCompose`, `fallback`). Nearly all containers are generated from a plain function by `create_action`, through the
+internal `@container` decorator; `SequenceCompose` and `ParallelCompose` are subclasses of two
+of them.
+
+## One-shot iterators
+
+`retry` (with more than one attempt), `parallel` (with more than one branch), `tap` and
+`fallback` use the input more than once. A generator, a `map` or an open file would be empty the
+second time, so they refuse it with `ACTIONS_ONE_SHOT_ITERATOR_ERROR`. Pass `tuple(data)`.
+
+## Running through `acall`
+
+* `for_each` and `parallel` run all items or branches at once; there is no concurrency limit.
+* When one of them fails, the other tasks are cancelled. A synchronous step that already runs in
+  a worker thread is not stopped and finishes on its own.
+* A synchronous step that raises `StopIteration` ends with `ACTIONS_STOP_ITERATION_ERROR`.
+
+## Errors of the containers
+
+Every container is built with `exception=SimplibsActionsError`, so a wrong argument of its
+constructor raises a `ValidationError` that is also a `SimplibsActionsError`.
 
 ## A note on the `as_action` / `as_predicate` helpers
 
@@ -122,6 +139,12 @@ guard(rule=greater_than(0))(-5)   # -> raises: the rule does not hold
 **Under the hood:**
 
 ```python
+def _check(self) -> None:
+    # 1. Fail at construction, not at the first call
+    as_predicate(self.rule)
+
+
+@container(_check_init=_check)
 def guard(
     data: Any,
     rule: Any,
@@ -139,14 +162,6 @@ def guard(
 
     # 4. Raise standard structured exception on guard failure
     raise_guard_failed(data)
-
-
-def _check(self) -> None:
-    # 1. Fail at construction, not at the first call
-    as_predicate(self.rule)
-
-
-guard = create_action(guard, _check_init=_check)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -190,23 +205,6 @@ branch(condition=lambda x: x > 0, then_branch=double)(-5)                   # ->
 **Under the hood:**
 
 ```python
-def branch(
-    data: Any,
-    condition: Any,
-    then_branch: Any,
-    else_branch: Any | None = None,
-) -> Any:
-    # 1. Normalize the condition and both branches
-    predicate = as_predicate(condition)
-    then_action = as_action(then_branch)
-    else_action = None if else_branch is None else as_action(else_branch)
-
-    # 2. Route data; without an else branch it passes through unchanged
-    if predicate(data):
-        return then_action(data)
-    return data if else_action is None else else_action(data)
-
-
 async def _branch_async(data, condition, then_branch, else_branch):
     # 1. The same steps as the sync path, awaited
     predicate = as_predicate(condition)
@@ -230,13 +228,22 @@ def _is_async(self) -> bool:
     return self.then_branch.is_async or (self.else_branch is not None and self.else_branch.is_async)
 
 
-branch = create_action(
-    branch,
-    _async_func=_branch_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
+@container(_async_func=_branch_async, _check_init=_check, _is_async_getter=_is_async)
+def branch(
+    data: Any,
+    condition: Any,
+    then_branch: Any,
+    else_branch: Any | None = None,
+) -> Any:
+    # 1. Normalize the condition and both branches
+    predicate = as_predicate(condition)
+    then_action = as_action(then_branch)
+    else_action = None if else_branch is None else as_action(else_branch)
+
+    # 2. Route data; without an else branch it passes through unchanged
+    if predicate(data):
+        return then_action(data)
+    return data if else_action is None else else_action(data)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -281,21 +288,6 @@ for_each(action=lambda x: x * 2)([1, 2, 3])   # -> [2, 4, 6]
 **Under the hood:**
 
 ```python
-def for_each(
-    data: Iterable,
-    action: Any,
-) -> list[Any]:
-    # 1. Only obtaining the iterator may report "not iterable"
-    try:
-        items = iter(data)
-    except TypeError:
-        raise_not_iterable(data)
-
-    # 2. Apply the inner action to every item
-    inner = as_action(action)
-    return [inner(item) for item in items]
-
-
 async def _for_each_async(data, action):
     # 1. The same steps as the sync path, awaited
     try:
@@ -320,13 +312,20 @@ def _is_async(self) -> bool:
     return self.action.is_async
 
 
-for_each = create_action(
-    for_each,
-    _async_func=_for_each_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
+@container(_async_func=_for_each_async, _check_init=_check, _is_async_getter=_is_async)
+def for_each(
+    data: Iterable,
+    action: Any,
+) -> list[Any]:
+    # 1. Only obtaining the iterator may report "not iterable"
+    try:
+        items = iter(data)
+    except TypeError:
+        raise_not_iterable(data)
+
+    # 2. Apply the inner action to every item
+    inner = as_action(action)
+    return [inner(item) for item in items]
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -370,20 +369,6 @@ sequence(steps=(str.strip, str.upper))("  hello  ")   # -> 'HELLO'
 **Under the hood:**
 
 ```python
-def sequence(
-    data: Any,
-    steps: tuple_not_empty,
-) -> Any:
-    # 1. Resolve every step before the first one runs
-    actions = [as_action(step) for step in steps]
-
-    # 2. Feed the result of one step into the next
-    for action in actions:
-        data = action(data)
-
-    return data
-
-
 async def _sequence_async(data, steps):
     # 1. The same steps as the sync path, awaited
     actions = [as_action(step) for step in steps]
@@ -402,13 +387,19 @@ def _is_async(self) -> bool:
     return any(step.is_async for step in self.steps)
 
 
-sequence = create_action(
-    sequence,
-    _async_func=_sequence_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
+@container(_async_func=_sequence_async, _check_init=_check, _is_async_getter=_is_async)
+def sequence(
+    data: Any,
+    steps: tuple_not_empty,
+) -> Any:
+    # 1. Resolve every step before the first one runs
+    actions = [as_action(step) for step in steps]
+
+    # 2. Feed the result of one step into the next
+    for action in actions:
+        data = action(data)
+
+    return data
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -449,16 +440,11 @@ parallel(branches=(str.upper, str.lower))("Hi")   # -> ('HI', 'hi')
 **Under the hood:**
 
 ```python
-def parallel(
-    data: Any,
-    branches: tuple_not_empty,
-) -> tuple[Any, ...]:
-    # 1. Resolve every branch, then run them one after another over the same data
-    actions = [as_action(branch) for branch in branches]
-    return tuple(action(data) for action in actions)
-
-
 async def _parallel_async(data, branches):
+    # A one-shot iterator cannot be used twice
+    if len(branches) > 1 and isinstance(data, Iterator):
+        raise_one_shot_iterator("parallel", data)
+
     # 1. The same steps as the sync path, awaited
     actions = [as_action(branch) for branch in branches]
     return tuple(await gather_or_cancel([action.acall(data) for action in actions]))
@@ -474,13 +460,18 @@ def _is_async(self) -> bool:
     return any(branch.is_async for branch in self.branches)
 
 
-parallel = create_action(
-    parallel,
-    _async_func=_parallel_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
+@container(_async_func=_parallel_async, _check_init=_check, _is_async_getter=_is_async)
+def parallel(
+    data: Any,
+    branches: tuple_not_empty,
+) -> tuple[Any, ...]:
+    # A one-shot iterator cannot be used twice
+    if len(branches) > 1 and isinstance(data, Iterator):
+        raise_one_shot_iterator("parallel", data)
+
+    # 1. Resolve every branch, then run them one after another over the same data
+    actions = [as_action(branch) for branch in branches]
+    return tuple(action(data) for action in actions)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -529,12 +520,49 @@ fallback(action=int)("seven")                 # -> 'seven'
 **Under the hood:**
 
 ```python
+async def _fallback_async(data, action, on_error, exceptions):
+    # A one-shot iterator cannot be used twice
+    if isinstance(data, Iterator):
+        raise_one_shot_iterator("fallback", data)
+
+    # 1. The same steps as the sync path, awaited
+    primary = as_action(action)
+    secondary = None if on_error is None else as_action(on_error)
+    try:
+        return await primary.acall(data)
+    except exceptions as exc:
+        if is_usage_error(exc):
+            raise
+        return data if secondary is None else await secondary.acall(data)
+
+
+def _check(self) -> None:
+    # Catching nothing would silently switch the container off
+    if self.exceptions == ():
+        raise_empty_exceptions()
+
+    # 1. Store the actions, so no call has to convert them again
+    self.action = as_action(self.action)
+    if self.on_error is not None:
+        self.on_error = as_action(self.on_error)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return self.action.is_async or (self.on_error is not None and self.on_error.is_async)
+
+
+@container(_async_func=_fallback_async, _check_init=_check, _is_async_getter=_is_async)
 def fallback(
     data: Any,
     action: Any,
     on_error: Any | None = None,
     exceptions: type[BaseException] | tuple[type[BaseException], ...] = Exception,
 ) -> Any:
+    # A one-shot iterator cannot be used twice
+    if isinstance(data, Iterator):
+        raise_one_shot_iterator("fallback", data)
+
     # 1. Resolve both actions first — a broken pipeline must not look like a failed step
     primary = as_action(action)
     secondary = None if on_error is None else as_action(on_error)
@@ -550,39 +578,6 @@ def fallback(
 
         # 3.1 Run the fallback action, or return the original data unchanged
         return data if secondary is None else secondary(data)
-
-
-async def _fallback_async(data, action, on_error, exceptions):
-    # 1. The same steps as the sync path, awaited
-    primary = as_action(action)
-    secondary = None if on_error is None else as_action(on_error)
-    try:
-        return await primary.acall(data)
-    except exceptions as exc:
-        if is_usage_error(exc):
-            raise
-        return data if secondary is None else await secondary.acall(data)
-
-
-def _check(self) -> None:
-    # 1. Store the actions, so no call has to convert them again
-    self.action = as_action(self.action)
-    if self.on_error is not None:
-        self.on_error = as_action(self.on_error)
-
-
-def _is_async(self) -> bool:
-    # 1. The steps are actions already
-    return self.action.is_async or (self.on_error is not None and self.on_error.is_async)
-
-
-fallback = create_action(
-    fallback,
-    _async_func=_fallback_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
 ```
 
 **No flattening needed for `|`** — unlike `parallel`, nesting `fallback` calls behaves
@@ -635,7 +630,8 @@ len(pipeline.steps)                     # -> 3
 **Under the hood:**
 
 ```python
-class SequenceCompose(sequence):
+class SequenceCompose(sequence):  # type: ignore[misc, valid-type]
+
     __slots__ = ()
 
     @classmethod
@@ -701,7 +697,8 @@ pipeline(3)                             # -> (6, 9, -3)
 **Under the hood:**
 
 ```python
-class ParallelCompose(parallel):
+class ParallelCompose(parallel):  # type: ignore[misc, valid-type]
+
     __slots__ = ()
 
     @classmethod
@@ -742,20 +739,17 @@ needs to exist but do nothing.
 **Under the hood:**
 
 ```python
-def identity(
-    data: Any
-) -> Any:
-    # 1. Nothing to do
-    return data
-
-
 async def _identity_async(data):
     # 1. Nothing to do
     return data
 
 
-# The async variant keeps the async path off the worker thread
-identity = create_action(identity, _async_func=_identity_async, _log_exceptions=False)
+@container(_async_func=_identity_async)
+def identity(
+    data: Any
+) -> Any:
+    # 1. Nothing to do
+    return data
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -782,21 +776,18 @@ Ignores `data`, always returns `value`.
 **Under the hood:**
 
 ```python
+async def _constant_async(data, value):
+    # 1. The input is ignored
+    return value
+
+
+@container(_async_func=_constant_async)
 def constant(
     data: Any,
     value: Any
 ) -> Any:
     # 1. The input is ignored
     return value
-
-
-async def _constant_async(data, value):
-    # 1. The input is ignored
-    return value
-
-
-# The async variant keeps the async path off the worker thread
-constant = create_action(constant, _async_func=_constant_async, _log_exceptions=False)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -831,29 +822,13 @@ preventing un-awaited coroutine leaks.
 **Under the hood:**
 
 ```python
-def lambda_action(
-    data: Any,
-    func: Callable[[Any], Any]
-) -> Any:
-    # 1. Execute plain synchronous callable
-    result = func(data)
-
-    # 2. `lambda x: fetch(x)` is async without looking like it
-    if inspect.isawaitable(result):
-        if inspect.iscoroutine(result):
-            result.close()
-        raise_async_action_requires_acall_error(func)
-
-    return result
-
-
 async def _lambda_action_async(data, func):
     # 1. A native async callable — await it directly, no thread hop
     if is_async_callable(func):
         return await func(data)
 
     # 2. A synchronous callable — bridge it via a worker thread
-    result = await asyncio.to_thread(func, data)
+    result = await to_thread(func, data)
     return await result if inspect.isawaitable(result) else result
 
 
@@ -869,12 +844,21 @@ def _is_async(self) -> bool:
     return is_async_callable(self.func)
 
 
-lambda_action = create_action(
-    lambda_action,
-    _async_func=_lambda_action_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-)
+@container(_async_func=_lambda_action_async, _check_init=_check, _is_async_getter=_is_async)
+def lambda_action(
+    data: Any,
+    func: Callable[[Any], Any]
+) -> Any:
+    # 1. Execute plain synchronous callable
+    result = func(data)
+
+    # 2. `lambda x: fetch(x)` is async without looking like it
+    if inspect.isawaitable(result):
+        if inspect.iscoroutine(result):
+            result.close()
+        raise_async_action_requires_acall_error(func)
+
+    return result
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -904,16 +888,11 @@ that shouldn't alter the pipeline's data flow.
 **Under the hood:**
 
 ```python
-def tap(
-    data: Any,
-    action: Any,
-) -> Any:
-    # 1. Execute action as a side effect, return the original data
-    as_action(action)(data)
-    return data
-
-
 async def _tap_async(data, action):
+    # A one-shot iterator cannot be used twice
+    if isinstance(data, Iterator):
+        raise_one_shot_iterator("tap", data)
+
     # 1. The same steps as the sync path, awaited
     await as_action(action).acall(data)
     return data
@@ -929,13 +908,18 @@ def _is_async(self) -> bool:
     return self.action.is_async
 
 
-tap = create_action(
-    tap,
-    _async_func=_tap_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
+@container(_async_func=_tap_async, _check_init=_check, _is_async_getter=_is_async)
+def tap(
+    data: Any,
+    action: Any,
+) -> Any:
+    # A one-shot iterator cannot be used twice
+    if isinstance(data, Iterator):
+        raise_one_shot_iterator("tap", data)
+
+    # 1. Execute action as a side effect, return the original data
+    as_action(action)(data)
+    return data
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -990,12 +974,53 @@ len(attempts)                                # -> 3
 **Under the hood:**
 
 ```python
+async def _retry_async(data, action, attempts, exceptions):
+    # A one-shot iterator cannot be used twice
+    if attempts > 1 and isinstance(data, Iterator):
+        raise_one_shot_iterator("retry", data)
+
+    # 1. The same steps as the sync path, awaited
+    inner = as_action(action)
+    last_exception: BaseException | None = None
+    for _ in range(attempts):
+        try:
+            return await inner.acall(data)
+        except exceptions as exc:
+            if is_usage_error(exc):
+                raise
+            last_exception = exc
+    raise last_exception
+
+
+def _check(self) -> None:
+    # Catching nothing would silently switch the container off
+    if self.exceptions == ():
+        raise_empty_exceptions()
+
+    # 1. Store the actions, so no call has to convert them again
+    self.action = as_action(self.action)
+    
+    # 2. At least one attempt has to be made
+    if self.attempts < 1:
+        raise_invalid_attempts(self.attempts)
+
+
+def _is_async(self) -> bool:
+    # 1. The steps are actions already
+    return self.action.is_async
+
+
+@container(_async_func=_retry_async, _check_init=_check, _is_async_getter=_is_async)
 def retry(
     data: Any,
     action: Any,
     attempts: int = 3,
     exceptions: type[BaseException] | tuple[type[BaseException], ...] = Exception,
 ) -> Any:
+    # A one-shot iterator cannot be used twice
+    if attempts > 1 and isinstance(data, Iterator):
+        raise_one_shot_iterator("retry", data)
+
     inner = as_action(action)
     last_exception: BaseException | None = None
 
@@ -1011,43 +1036,6 @@ def retry(
 
     # 2. Re-raise the last caught exception when all attempts are exhausted
     raise last_exception
-
-
-async def _retry_async(data, action, attempts, exceptions):
-    # 1. The same steps as the sync path, awaited
-    inner = as_action(action)
-    last_exception: BaseException | None = None
-    for _ in range(attempts):
-        try:
-            return await inner.acall(data)
-        except exceptions as exc:
-            if is_usage_error(exc):
-                raise
-            last_exception = exc
-    raise last_exception
-
-
-def _check(self) -> None:
-    # 1. Store the actions, so no call has to convert them again
-    self.action = as_action(self.action)
-    
-    # 2. At least one attempt has to be made
-    if self.attempts < 1:
-        raise_invalid_attempts(self.attempts)
-
-
-def _is_async(self) -> bool:
-    # 1. The steps are actions already
-    return self.action.is_async
-
-
-retry = create_action(
-    retry,
-    _async_func=_retry_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -1077,6 +1065,13 @@ Logs the data flowing through one pipeline point, then passes it through unchang
 **Under the hood:**
 
 ```python
+def _check(self) -> None:
+    # 1. Fail at construction, not at the first call
+    if is_async_callable(self.logger):
+        raise_async_logger(self.logger)
+
+
+@container(_check_init=_check)
 def log_action(
     data: Any,
     logger: Callable[[Any], None],
@@ -1092,15 +1087,6 @@ def log_action(
 
     # 3. Pass original data through unchanged
     return data
-
-
-def _check(self) -> None:
-    # 1. Fail at construction, not at the first call
-    if is_async_callable(self.logger):
-        raise_async_logger(self.logger)
-
-
-log_action = create_action(log_action, _check_init=_check)
 ```
 
 [▲ Back to top](#-table-of-contents)

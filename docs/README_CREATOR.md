@@ -19,6 +19,7 @@ def create_action(
     use_logging: bool = True,
     class_name: str | None = None,
     check_return: bool = False,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
     _validate_call: bool = True,
     # plus four internal hooks of the built-in containers (see README_CONTAINERS)
 ) -> Any:
@@ -72,8 +73,9 @@ main one (`MyAction(other_param=...)`), and called with the main parameter alone
   input (`__call__`/`acall`); every other parameter becomes a constructor (`__init__`)
   parameter. If `func` is already an `Action` subclass, it is returned unchanged;
   if it is an `Action` instance, `raise_action_instance_error` is raised instead.
-  If `func` already carries `@validate_call` and/or `@log_this` layers, they are
-  peeled off first (`unwrap_call_decorators` of `simplibs-validate`). If `func` is a native
+  If `func` already carries `@validate_call` and/or `@log_this` layers, their settings are
+  read and the layers are rebuilt — see
+  [Decorators on the source function](#decorators-on-the-source-function). If `func` is a native
   `async def`, the resulting class is async-native too.
 * `main_param` (*str | None*): Name of the parameter to use as the main pipeline
   input. Defaults to `None`, meaning "the first parameter".
@@ -91,6 +93,8 @@ main one (`MyAction(other_param=...)`), and called with the main parameter alone
   with no usable `__name__` (lambdas, `functools.partial`).
 * `check_return` (*bool*): Also validate what `func` returns against its return annotation.
   Needs `use_validations=True`. Defaults to `False`.
+* `exception` (*type[Exception] | tuple[type[Exception], ...] | None*): Classes the errors
+  of the built action can also be caught as — see [Marking errors](#marking-errors-with-exception).
 * `_validate_call` (*bool*): Internal bypass switch for the `@validate_call` decorator
   applied to `create_action` itself.
 
@@ -106,7 +110,8 @@ main one (`MyAction(other_param=...)`), and called with the main parameter alone
 * `ParamError`: `func` cannot become an Action (unsupported or reserved parameters,
   missing or unsupported annotations, unreadable signature, no usable class name), or the
   options contradict each other. Each of these is also a `SimplibsActionsError`.
-* `ValidationError`: an argument of `create_action` itself has a wrong type.
+* `ValidationError`: an argument of `create_action` itself has a wrong type. It is a
+  `SimplibsActionsError` too.
 
 **Example usage:**
 
@@ -120,6 +125,82 @@ Greet = create_action(greet)
 Greet(prefix="Hello")({"name": "Ann"})   # -> "Hello, Ann!"
 ```
 
+#### Limits
+
+* An async generator is refused: an action returns one value.
+* Actions cannot be pickled, because their classes are built at run time. `copy` works. For
+  `multiprocessing`, build the action inside the worker process.
+
+#### Decorators on the source function
+
+```python
+from simplibs.actions import to_action
+from simplibs.validate import validate_call, log_this
+
+@to_action
+@log_this(exclude=("password",))
+@validate_call(overrides={"attempts": lambda value: value > 0})
+def login(user: str, password: str = "", attempts: int = 1) -> str:
+    return user
+
+login(password="secret")("ann")   # -> "ann", the password is not logged
+```
+
+| Setting | What happens |
+|---|---|
+| `check`, `overrides` | Applied to the constructor, the input and `act`, each for its own parameters. An override therefore runs twice, so keep it free of side effects. |
+| `materialize_iterators` | Applied where there is an `Iterable[T]` parameter. |
+| `check_return` | On when the decorator or `create_action` asks for it. |
+| `exception` | Joined with `exception=` of `create_action`. |
+| Every `log_this` option | Used for the logging around `act`. `use_logging=False` turns logging off. |
+
+`use_validations=False` on a function with `@validate_call` is refused. A decorator of your own
+between them and the function is a boundary: layers under it stay as they are.
+
+`exclude` masks the records of the action itself. A container around it, such as `sequence`
+(also built by `>>`), logs its own input at `DEBUG`. Do not enable `DEBUG` for
+`simplibs.actions` where the pipeline input is secret.
+
+#### Marking errors with `exception=`
+
+A library that builds its own actions passes its marker class, and its users catch the
+errors of those actions under the library's name:
+
+```python
+from simplibs.actions import to_action
+
+class MyLibraryError(Exception):
+    """Marks the errors of my library."""
+
+@to_action(exception=MyLibraryError)
+def repeat(text: str, times: int = 2) -> str:
+    return text * times
+
+try:
+    repeat()(5)
+except MyLibraryError as error:
+    print(error.error_name)   # RULES_IS_INSTANCE_ERROR
+```
+
+| Failure | Caught as |
+|---|---|
+| Wrong argument of `create_action` / `to_action` | `SimplibsActionsError` |
+| Wrong argument of a built-in container | `SimplibsActionsError` |
+| Wrong constructor argument, input or return value of an action with `exception=` | your classes |
+| Sync call of an async action with `exception=` | your classes and `SimplibsActionsError` |
+| Wrong argument, input or return value of an action without `exception=` | no marker |
+
+* The error keeps its own class and builtin; the marker is added to them.
+* Exceptions raised by your function are not changed. Mark them where you raise them.
+* A custom `Rule` that raises a plain exception (not a card) passes through unchanged.
+* A marker on a `@validate_call` of the function is added to the one given here.
+* A container that calls your async action synchronously refuses in its own name, with
+  `SimplibsActionsError` only.
+* An `Action` subclass given as `func` is returned as it is, so `exception=` and
+  `check_return=True` are refused.
+* `exception=()` is refused, and so is `exception=` for a sync source with
+  `use_validations=False`, because it could never be used.
+
 **Under the hood** *(the orchestration steps, each delegated to its own helper below)*:
 
 ```python
@@ -132,6 +213,7 @@ def create_action(
     use_logging: bool = True,
     class_name: str | None = None,
     check_return: bool = False,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
     _validate_call: bool = True,
 ) -> type[Action]: ...
 ```
@@ -149,7 +231,7 @@ name and module, because `act` is `func` in a thin coat. Only `__qualname__` is 
 **Why `create_action` carries `@validate_call` itself:** nothing else checks its own
 arguments. Without it, `create_action(42)` fails with a raw `TypeError` from
 `inspect.signature` and `use_logging="no"` is silently treated as truthy; with it, both are
-structured `ValidationError` cards. `_validate_call=False` bypasses that check.
+structured `ValidationError` cards, marked `SimplibsActionsError`. `_validate_call=False` bypasses that check.
 
 [▲ Back to top](#-table-of-contents)
 
@@ -392,6 +474,8 @@ Synthesizes `__call__` — and, for an async-sourced action, `acall` too.
   generated for it.
 * `is_dynamic` (*bool*): Each instance knows in `self.is_async` whether it holds an async
   step; if it does, `__call__` refuses.
+* `exception` (*type[Exception] | tuple[type[Exception], ...] | None*): The action owner's
+  marker, added to the refusal of a sync call.
 
 **Returns:**
 
@@ -411,9 +495,10 @@ def create_call(
     is_async: bool,
     has_async_variant: bool = False,
     is_dynamic: bool = False,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
 ) -> tuple[Callable[..., Any], Callable[..., Any] | None]:
     # 1. Prepare accumulators shared by both generated entry points
-    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated", "_to_thread": asyncio.to_thread}
+    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated", "_to_thread": partial(to_thread, exception=exception)}
     main_name = main_param.name
     call_param = main_name
     act_arguments = [f"{main_name}={main_name}"]
@@ -453,12 +538,13 @@ def create_call(
         return generated
 
     # 7. Synchronous entry point — an async source can only refuse it
+    refuse = partial(raise_async_action_requires_acall_error, exception=exception)
     if is_async:
         call = build(
             f"def __call__{signature}    return _refuse(self)",
             "__call__",
             f"{docstring}\n\nRaises:\n    This action wraps an async source function — use `await acall(...)` instead.",
-            {"_refuse": raise_async_action_requires_acall_error},
+            {"_refuse": refuse},
         )
     elif is_dynamic:
         call = build(
@@ -467,7 +553,7 @@ def create_call(
             f"    return self.act({arguments})",
             "__call__",
             docstring,
-            {"_refuse": raise_async_action_requires_acall_error},
+            {"_refuse": refuse},
         )
     else:
         call = build(f"def __call__{signature}    return self.act({arguments})", "__call__", docstring)
@@ -477,8 +563,8 @@ def create_call(
     if is_async or has_async_variant:
         target = "act" if is_async else "_aact"
         acall = build(f"async def acall{signature}    return await self.{target}({arguments})", "acall", docstring)
-    elif has_default:
-        # Action.acall requires the argument, so the default needs its own bridge
+    elif has_default or exception is not None:
+        # Action.acall requires the argument and knows no marker, so both need their own bridge
         acall = build(
             f"async def acall{signature}"
             f"    return await _to_thread(self.__call__, {main_name}, _validate_call=_validate_call)",
@@ -814,6 +900,11 @@ Called by `resolve_param` when an explicit `main_param` name matches nothing in
 | Function | Error name | Wraps | Raised when |
 |---|---|---|---|
 | `raise_check_return_without_validations` | `ACTIONS_CREATOR_CHECK_RETURN_WITHOUT_VALIDATIONS_ERROR` | `ValueError` | `check_return=True` with `use_validations=False` |
+| `raise_validate_call_without_validations` | `ACTIONS_CREATOR_VALIDATE_CALL_WITHOUT_VALIDATIONS_ERROR` | `ValueError` | `use_validations=False` for a function with `@validate_call` |
+| `raise_async_generator` | `ACTIONS_CREATOR_ASYNC_GENERATOR_ERROR` | `TypeError` | `func` is an async generator |
+| `raise_option_on_action_class` | `ACTIONS_CREATOR_OPTION_ON_ACTION_CLASS_ERROR` | `ValueError` | `exception=` or `check_return=True` for an `Action` class |
+| `raise_empty_exception_tuple` | `ACTIONS_CREATOR_EMPTY_EXCEPTION_ERROR` | `ValueError` | `exception=()` |
+| `raise_exception_without_effect` | `ACTIONS_CREATOR_EXCEPTION_WITHOUT_EFFECT_ERROR` | `ValueError` | `exception=` for a sync source with `use_validations=False` |
 | `raise_reserved_param_name` | `ACTIONS_CREATOR_RESERVED_PARAM_NAME_ERROR` | `ValueError` | A parameter has a reserved name |
 | `raise_unresolvable_annotation` | `ACTIONS_CREATOR_UNRESOLVABLE_ANNOTATION_ERROR` | `TypeError` | An annotation cannot be evaluated |
 | `raise_unreadable_signature` | `ACTIONS_CREATOR_UNREADABLE_SIGNATURE_ERROR` | `ValueError` | `inspect` cannot read the signature (`int`, many C callables) |

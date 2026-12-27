@@ -1,25 +1,8 @@
 from typing import Any, Iterable
 # Outers
-from ...creator import create_action
-from .._commons import as_action, gather_or_cancel
+from .._commons import as_action, gather_or_cancel, container
 # Inners
 from ._validations import raise_not_iterable
-
-
-def for_each(
-    data: Iterable,
-    action: Any,
-) -> list[Any]:
-
-    # 1. Only obtaining the iterator may report "not iterable"
-    try:
-        items = iter(data)
-    except TypeError:
-        raise_not_iterable(data)
-
-    # 2. Apply the inner action to every item
-    inner = as_action(action)
-    return [inner(item) for item in items]
 
 
 async def _for_each_async(data, action):
@@ -52,36 +35,44 @@ def _is_async(self) -> bool:
     return self.action.is_async
 
 
-for_each = create_action(
-    for_each,
-    _async_func=_for_each_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
-"""
-Applies `action` to every item of an iterable input.
+@container(_async_func=_for_each_async, _check_init=_check, _is_async_getter=_is_async)
+def for_each(
+    data: Iterable,
+    action: Any,
+) -> list[Any]:
+    """
+    Applies `action` to every item of an iterable input.
 
-Init Params:
-    action (Action | Rule | Callable[[Any], Any]): Runs once per item.
+    Init Params:
+        action (Action | Rule | Callable[[Any], Any]): Runs once per item.
 
-Main Param:
-    data (Iterable): The collection whose items are processed. A generator (or any
-        other one-shot iterator) is accepted: the synchronous path reads it lazily,
-        one item at a time; `acall` materializes it first.
+    Main Param:
+        data (Iterable): The collection whose items are processed. A generator (or any
+            other one-shot iterator) is accepted: the synchronous path reads it lazily,
+            one item at a time; `acall` materializes it first.
 
-Output:
-    list[Any]: One result per input item, in order.
+    Output:
+        list[Any]: One result per input item, in order.
 
-Callable both synchronously (`for_each(action=...)(items)`, items
-processed one after another) and asynchronously
-(`await for_each(action=...).acall(items)`, items processed
-CONCURRENTLY via `asyncio.gather`).
+    Callable both synchronously (`for_each(action=...)(items)`, items
+    processed one after another) and asynchronously
+    (`await for_each(action=...).acall(items)`, items processed
+    CONCURRENTLY via `asyncio.gather`).
 
-Example:
-    >>> for_each(action=double)([1, 2, 3])
-    [2, 4, 6]
-"""
+    Example:
+        >>> for_each(action=double)([1, 2, 3])
+        [2, 4, 6]
+    """
+
+    # 1. Only obtaining the iterator may report "not iterable"
+    try:
+        items = iter(data)
+    except TypeError:
+        raise_not_iterable(data)
+
+    # 2. Apply the inner action to every item
+    inner = as_action(action)
+    return [inner(item) for item in items]
 
 
 _DESIGN_NOTES = """

@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.1.0] - 2026-12-27
+
+### ✨ Added
+
+* **`exception=` for `create_action` and `to_action`.** A library passes its marker class, and
+  the validation errors of its actions (constructor arguments, input, return value) can be
+  caught under its name. A refused sync call of an async action is caught by that class and by
+  `SimplibsActionsError`.
+* `ACTIONS_CREATOR_EMPTY_EXCEPTION_ERROR` and `ACTIONS_CREATOR_EXCEPTION_WITHOUT_EFFECT_ERROR`
+  for an `exception=` that could never mark anything.
+
+### 🐛 Fixed
+
+* **An async pipeline never finished** when a sync step raised `StopIteration`. It now raises
+  `ACTIONS_STOP_ITERATION_ERROR`.
+* **Silently wrong results with one-shot iterators.** `retry`, `parallel`, `tap` and `fallback`
+  read their input more than once; they now raise `ACTIONS_ONE_SHOT_ITERATOR_ERROR` for a
+  generator, a `map`, an open file and the like.
+* **Type checkers saw the containers as plain functions** and reported correct calls such as
+  `identity()` as errors.
+* An async generator was accepted and failed on the first call.
+* `exception=` and `check_return=True` for an `Action` class, and `exceptions=()` for `retry`
+  and `fallback`, were silently without effect. All are refused now.
+* **Settings of `@validate_call` and `@log_this` on the source function were discarded.** Its
+  `overrides` no longer checked anything and a value named in `exclude` was written to the log.
+  All settings are now applied to the built action. A call that such a setting refuses now fails.
+* `use_validations=False` on a function with `@validate_call` raises
+  `ACTIONS_CREATOR_VALIDATE_CALL_WITHOUT_VALIDATIONS_ERROR` instead of dropping the checks.
+
+### 🔄 Changed
+
+* **`guard`, `lambda_action` and `log_action` no longer log exceptions,** like the other
+  containers, so an error handled by `fallback` or `retry` prints no traceback. This includes
+  raw functions used as pipeline steps.
+* **Validation errors of the library are `SimplibsActionsError`:** wrong arguments of
+  `create_action`, `to_action` and the built-in containers. Their class, `error_name` and text
+  are unchanged. Code that lists `except SimplibsActionsError` before `except ValidationError`
+  now takes the first branch for them.
+* Requires `simplibs-exception>=1.5.0`, `simplibs-rules>=1.2.0` and `simplibs-validate>=1.3.0`.
+
+---
+
 ## [1.0.0] - 2026-12-24
 
 First stable release.

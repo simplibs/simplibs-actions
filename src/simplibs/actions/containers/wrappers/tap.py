@@ -1,21 +1,15 @@
+from collections.abc import Iterator
 from typing import Any
 # Outers
-from ...creator import create_action
-from .._commons import as_action
-
-
-def tap(
-    data: Any,
-    action: Any,
-) -> Any:
-
-    # 1. Execute action as a side effect, return the original data
-    as_action(action)(data)
-    return data
+from .._commons import as_action, container, raise_one_shot_iterator
 
 
 async def _tap_async(data, action):
     """The async path of `tap`."""
+
+    # A one-shot iterator cannot be used twice
+    if isinstance(data, Iterator):
+        raise_one_shot_iterator("tap", data)
 
     # 1. The same steps as the sync path, awaited
     await as_action(action).acall(data)
@@ -36,38 +30,44 @@ def _is_async(self) -> bool:
     return self.action.is_async
 
 
-tap = create_action(
-    tap,
-    _async_func=_tap_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
-"""
-Runs `action` as a side effect over `data`, returns `data` unchanged.
+@container(_async_func=_tap_async, _check_init=_check, _is_async_getter=_is_async)
+def tap(
+    data: Any,
+    action: Any,
+) -> Any:
+    """
+    Runs `action` as a side effect over `data`, returns `data` unchanged.
 
-Init Params:
-    action (Action | Rule | Callable[[Any], Any]): Runs for its side
-        effect; its return value is discarded.
+    Init Params:
+        action (Action | Rule | Callable[[Any], Any]): Runs for its side
+            effect; its return value is discarded.
 
-Main Param:
-    data (Any): The value observed by `action` and returned unchanged.
+    Main Param:
+        data (Any): The value observed by `action` and returned unchanged.
 
-Output:
-    Any: The same `data`, unchanged.
+    Output:
+        Any: The same `data`, unchanged.
 
-`data & action` (via `parallel`) would also run `action` alongside the
-original data, but returns a tuple `(data, action_result)` — the caller
-would have to pick the first element to get a clean "side effect, data
-unchanged" behavior. `tap` does this directly, as a named, readable
-intent. Callable both synchronously (`tap(action=...)(data)`) and
-asynchronously (`await tap(action=...).acall(data)`) — useful for a side
-effect that is itself I/O-bound (e.g. writing a log line to a file)
-without blocking the surrounding pipeline's event loop.
+    `data & action` (via `parallel`) would also run `action` alongside the
+    original data, but returns a tuple `(data, action_result)` — the caller
+    would have to pick the first element to get a clean "side effect, data
+    unchanged" behavior. `tap` does this directly, as a named, readable
+    intent. Callable both synchronously (`tap(action=...)(data)`) and
+    asynchronously (`await tap(action=...).acall(data)`) — useful for a side
+    effect that is itself I/O-bound (e.g. writing a log line to a file)
+    without blocking the surrounding pipeline's event loop.
 
-Example:
-    >>> tap(action=log_to_file)(record)
-"""
+    Example:
+        >>> tap(action=log_to_file)(record)
+    """
+
+    # A one-shot iterator cannot be used twice
+    if isinstance(data, Iterator):
+        raise_one_shot_iterator("tap", data)
+
+    # 1. Execute action as a side effect, return the original data
+    as_action(action)(data)
+    return data
 
 
 _DESIGN_NOTES = """

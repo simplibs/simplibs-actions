@@ -1,25 +1,6 @@
 from typing import Any
 # Outers
-from ...creator import create_action
-from .._commons import as_action, as_predicate
-
-
-def branch(
-    data: Any,
-    condition: Any,
-    then_branch: Any,
-    else_branch: Any | None = None,
-) -> Any:
-
-    # 1. Normalize the condition and both branches
-    predicate = as_predicate(condition)
-    then_action = as_action(then_branch)
-    else_action = None if else_branch is None else as_action(else_branch)
-
-    # 2. Route data; without an else branch it passes through unchanged
-    if predicate(data):
-        return then_action(data)
-    return data if else_action is None else else_action(data)
+from .._commons import as_action, as_predicate, container
 
 
 async def _branch_async(data, condition, then_branch, else_branch):
@@ -51,43 +32,53 @@ def _is_async(self) -> bool:
     return self.then_branch.is_async or (self.else_branch is not None and self.else_branch.is_async)
 
 
-branch = create_action(
-    branch,
-    _async_func=_branch_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
-"""
-Soft conditional branching over `data`.
+@container(_async_func=_branch_async, _check_init=_check, _is_async_getter=_is_async)
+def branch(
+    data: Any,
+    condition: Any,
+    then_branch: Any,
+    else_branch: Any | None = None,
+) -> Any:
+    """
+    Soft conditional branching over `data`.
 
-Init Params:
-    condition (Rule | Callable[[Any], bool]): Predicate deciding which
-        branch runs.
-    then_branch (Action | Rule | Callable[[Any], Any]): Runs when
-        `condition` holds.
-    else_branch (Action | Rule | Callable[[Any], Any] | None): Runs when
-        `condition` fails. If omitted, `data` passes through unchanged.
+    Init Params:
+        condition (Rule | Callable[[Any], bool]): Predicate deciding which
+            branch runs.
+        then_branch (Action | Rule | Callable[[Any], Any]): Runs when
+            `condition` holds.
+        else_branch (Action | Rule | Callable[[Any], Any] | None): Runs when
+            `condition` fails. If omitted, `data` passes through unchanged.
 
-Main Param:
-    data (Any): The value routed to one of the branches.
+    Main Param:
+        data (Any): The value routed to one of the branches.
 
-Output:
-    Any: Whatever the chosen branch returns, or `data` unchanged if
-        `condition` fails and no `else_branch` was given.
+    Output:
+        Any: Whatever the chosen branch returns, or `data` unchanged if
+            `condition` fails and no `else_branch` was given.
 
-Unlike `guard`, a failing `condition` here is not an error — `branch`
-answers "which way should data go", `guard` answers "is data even
-allowed to continue". Two different roles, not an inconsistency between
-similarly-shaped containers. Callable both synchronously
-(`branch(...)(data)`) and asynchronously (`await branch(...).acall(data)`)
-— only the chosen branch is awaited, not the (always synchronous)
-predicate check.
+    Unlike `guard`, a failing `condition` here is not an error — `branch`
+    answers "which way should data go", `guard` answers "is data even
+    allowed to continue". Two different roles, not an inconsistency between
+    similarly-shaped containers. Callable both synchronously
+    (`branch(...)(data)`) and asynchronously (`await branch(...).acall(data)`)
+    — only the chosen branch is awaited, not the (always synchronous)
+    predicate check.
 
-Example:
-    >>> branch(condition=is_positive, then_branch=double, else_branch=zero)(5)
-    10
-"""
+    Example:
+        >>> branch(condition=is_positive, then_branch=double, else_branch=zero)(5)
+        10
+    """
+
+    # 1. Normalize the condition and both branches
+    predicate = as_predicate(condition)
+    then_action = as_action(then_branch)
+    else_action = None if else_branch is None else as_action(else_branch)
+
+    # 2. Route data; without an else branch it passes through unchanged
+    if predicate(data):
+        return then_action(data)
+    return data if else_action is None else else_action(data)
 
 
 _DESIGN_NOTES = """

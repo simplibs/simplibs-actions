@@ -1,14 +1,6 @@
 from typing import Any
 # Outers
-from ...creator import create_action
-
-
-def identity(
-    data: Any
-) -> Any:
-
-    # 1. Nothing to do
-    return data
+from .._commons import container
 
 
 async def _identity_async(data):
@@ -18,32 +10,37 @@ async def _identity_async(data):
     return data
 
 
-# The async variant keeps the async path off the worker thread
-identity = create_action(identity, _async_func=_identity_async, _log_exceptions=False)
-"""
-No-op — returns `data` unchanged.
+@container(_async_func=_identity_async)
+def identity(
+    data: Any
+) -> Any:
+    """
+    No-op — returns `data` unchanged.
 
-Init Params:
-    (none)
+    Init Params:
+        (none)
 
-Main Param:
-    data (Any): The value returned unchanged.
+    Main Param:
+        data (Any): The value returned unchanged.
 
-Output:
-    Any: The same object passed in as `data`.
+    Output:
+        Any: The same object passed in as `data`.
 
-A named, explicit "do nothing" is more readable inside `branch`'s
-`else_branch` / `fallback`'s `on_error` than `None`/omission, and is the
-correct neutral element for `sequence`/`parallel` wherever an explicit
-empty step is needed syntactically. Callable both synchronously
-(`identity()(data)`) and asynchronously (`await identity().acall(data)`)
-— the async path never touches a worker thread, since there is nothing
-here to bridge.
+    A named, explicit "do nothing" is more readable inside `branch`'s
+    `else_branch` / `fallback`'s `on_error` than `None`/omission, and is the
+    correct neutral element for `sequence`/`parallel` wherever an explicit
+    empty step is needed syntactically. Callable both synchronously
+    (`identity()(data)`) and asynchronously (`await identity().acall(data)`)
+    — the async path never touches a worker thread, since there is nothing
+    here to bridge.
 
-Example:
-    >>> identity()(42)
-    42
-"""
+    Example:
+        >>> identity()(42)
+        42
+    """
+
+    # 1. Nothing to do
+    return data
 
 
 _DESIGN_NOTES = """

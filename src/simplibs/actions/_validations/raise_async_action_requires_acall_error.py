@@ -1,11 +1,14 @@
 import inspect
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 from simplibs.exception import ParamError
 # Outers
 from ..exceptions import SimplibsActionsError
 
 
-def raise_async_action_requires_acall_error(action_or_func: Any) -> NoReturn:
+def raise_async_action_requires_acall_error(
+    action_or_func: Any,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
+) -> NoReturn:
     """Raise ParamError when an async-sourced Action's synchronous __call__ is invoked.
 
     An Action built from an `async def` source function (or a raw async callable
@@ -14,6 +17,10 @@ def raise_async_action_requires_acall_error(action_or_func: Any) -> NoReturn:
     coroutine instead of the actual value. Raising here turns that into a clear,
     actionable error at the call site rather than a confusing downstream
     comparison failure or a "coroutine was never awaited" warning.
+
+    Args:
+        action_or_func: The action or function that was called synchronously.
+        exception: The action owner's marker, added to the card when given.
     """
 
     # 1. A `lambda_action` is best named after the function it wraps
@@ -26,7 +33,7 @@ def raise_async_action_requires_acall_error(action_or_func: Any) -> NoReturn:
         name = type(action_or_func).__name__
 
     # 2. Raise structured ParamError wrapping a TypeError exception
-    raise ParamError(
+    error = ParamError(
         error_name="ACTIONS_CALL_REQUIRES_ACALL_ERROR",
         label="__call__",
         value=name,
@@ -35,6 +42,12 @@ def raise_async_action_requires_acall_error(action_or_func: Any) -> NoReturn:
         how_to_fix="Call this action with `await action.acall(data)` instead of `action(data)`.",
         exception=(SimplibsActionsError, TypeError),
     )
+
+    # 3. Let the owner of the action catch it too
+    if exception is not None:
+        error = cast(ParamError, error.with_exception(exception))  # type: ignore[misc]
+
+    raise error
 
 
 _DESIGN_NOTES = """

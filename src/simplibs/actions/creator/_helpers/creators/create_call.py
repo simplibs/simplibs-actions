@@ -1,8 +1,9 @@
-import asyncio
 import inspect
+from functools import partial
 from typing import Any, Callable
 from simplibs.sentinels import EMPTY
 # Outers
+from ...._commons import to_thread
 from ...._validations import raise_async_action_requires_acall_error
 # Inners
 from ._tools import build_call_docstring
@@ -15,6 +16,7 @@ def create_call(
     is_async: bool,
     has_async_variant: bool = False,
     is_dynamic: bool = False,
+    exception: type[Exception] | tuple[type[Exception], ...] | None = None,
 ) -> tuple[Callable[..., Any], Callable[..., Any] | None]:
     """Generate `__call__` and, where the class needs its own, `acall`.
 
@@ -25,13 +27,14 @@ def create_call(
         is_async: The source function is async, so `__call__` only raises.
         has_async_variant: A second, async implementation is available as `self._aact`.
         is_dynamic: Each instance knows in `self.is_async` whether it holds an async step.
+        exception: The action owner's marker for the refusal of a sync call.
 
     Returns:
         `__call__` and `acall` (None when `Action.acall` is enough).
     """
 
     # 1. Prepare accumulators shared by both generated entry points
-    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated", "_to_thread": asyncio.to_thread}
+    namespace: dict[str, Any] = {"__name__": "simplibs.actions._generated", "_to_thread": partial(to_thread, exception=exception)}
     main_name = main_param.name
     call_param = main_name
     act_arguments = [f"{main_name}={main_name}"]
@@ -71,12 +74,13 @@ def create_call(
         return generated
 
     # 7. Synchronous entry point — an async source can only refuse it
+    refuse = partial(raise_async_action_requires_acall_error, exception=exception)
     if is_async:
         call = build(
             f"def __call__{signature}    return _refuse(self)",
             "__call__",
             f"{docstring}\n\nRaises:\n    This action wraps an async source function — use `await acall(...)` instead.",
-            {"_refuse": raise_async_action_requires_acall_error},
+            {"_refuse": refuse},
         )
     elif is_dynamic:
         call = build(
@@ -85,7 +89,7 @@ def create_call(
             f"    return self.act({arguments})",
             "__call__",
             docstring,
-            {"_refuse": raise_async_action_requires_acall_error},
+            {"_refuse": refuse},
         )
     else:
         call = build(f"def __call__{signature}    return self.act({arguments})", "__call__", docstring)
@@ -95,8 +99,8 @@ def create_call(
     if is_async or has_async_variant:
         target = "act" if is_async else "_aact"
         acall = build(f"async def acall{signature}    return await self.{target}({arguments})", "acall", docstring)
-    elif has_default:
-        # Action.acall requires the argument, so the default needs its own bridge
+    elif has_default or exception is not None:
+        # Action.acall requires the argument and knows no marker, so both need their own bridge
         acall = build(
             f"async def acall{signature}"
             f"    return await _to_thread(self.__call__, {main_name}, _validate_call=_validate_call)",

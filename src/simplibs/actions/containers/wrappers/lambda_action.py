@@ -1,29 +1,11 @@
-import asyncio
 import inspect
 from typing import Any, Callable
 # Outers
-from ..._commons import is_async_callable
+from ..._commons import is_async_callable, to_thread
 from ..._validations import raise_async_action_requires_acall_error
-from ...creator import create_action
 from ...base_class import Action
 from ..._validations import raise_action_class_not_instance
-
-
-def lambda_action(
-    data: Any,
-    func: Callable[[Any], Any]
-) -> Any:
-
-    # 1. Execute plain synchronous callable
-    result = func(data)
-
-    # 2. `lambda x: fetch(x)` is async without looking like it
-    if inspect.isawaitable(result):
-        if inspect.iscoroutine(result):
-            result.close()
-        raise_async_action_requires_acall_error(func)
-
-    return result
+from .._commons import container
 
 
 async def _lambda_action_async(data, func):
@@ -34,7 +16,7 @@ async def _lambda_action_async(data, func):
         return await func(data)
 
     # 2. A synchronous callable — bridge it via a worker thread
-    result = await asyncio.to_thread(func, data)
+    result = await to_thread(func, data)
     return await result if inspect.isawaitable(result) else result
 
 
@@ -54,40 +36,50 @@ def _is_async(self) -> bool:
     return is_async_callable(self.func)
 
 
-lambda_action = create_action(
-    lambda_action,
-    _async_func=_lambda_action_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-)
-"""
-Adapter that runs a raw, one-off callable as an Action.
+@container(_async_func=_lambda_action_async, _check_init=_check, _is_async_getter=_is_async)
+def lambda_action(
+    data: Any,
+    func: Callable[[Any], Any]
+) -> Any:
+    """
+    Adapter that runs a raw, one-off callable as an Action.
 
-Init Params:
-    func (Callable[[Any], Any]): Any single-argument callable — a plain
-        function, or an `async def` coroutine function.
+    Init Params:
+        func (Callable[[Any], Any]): Any single-argument callable — a plain
+            function, or an `async def` coroutine function.
 
-Main Param:
-    data (Any): Passed straight into `func`.
+    Main Param:
+        data (Any): Passed straight into `func`.
 
-Output:
-    Any: `func`'s return value.
+    Output:
+        Any: `func`'s return value.
 
-This is `Action.resolve_action`'s last-resort branch for a callable that
-is neither an `Action` nor a `Rule` — typically an ad-hoc
-`lambda x: x.strip()` passed directly into `>>`/`resolve_action`, with no
-intent of being a named, independently documented action. Cheapest, no
-dynamic class synthesis needed for one-off use.
+    This is `Action.resolve_action`'s last-resort branch for a callable that
+    is neither an `Action` nor a `Rule` — typically an ad-hoc
+    `lambda x: x.strip()` passed directly into `>>`/`resolve_action`, with no
+    intent of being a named, independently documented action. Cheapest, no
+    dynamic class synthesis needed for one-off use.
 
-If `func` is a coroutine function, execute this action via
-`await lambda_action(func=...).acall(data)`. Invoking synchronous `__call__`
-with an `async def` function will explicitly raise a diagnostic error
-instructing the caller to use `.acall()` instead.
+    If `func` is a coroutine function, execute this action via
+    `await lambda_action(func=...).acall(data)`. Invoking synchronous `__call__`
+    with an `async def` function will explicitly raise a diagnostic error
+    instructing the caller to use `.acall()` instead.
 
-Example:
-    >>> lambda_action(func=str.strip)("  hi  ")
-    'hi'
-"""
+    Example:
+        >>> lambda_action(func=str.strip)("  hi  ")
+        'hi'
+    """
+
+    # 1. Execute plain synchronous callable
+    result = func(data)
+
+    # 2. `lambda x: fetch(x)` is async without looking like it
+    if inspect.isawaitable(result):
+        if inspect.iscoroutine(result):
+            result.close()
+        raise_async_action_requires_acall_error(func)
+
+    return result
 
 
 _DESIGN_NOTES = """

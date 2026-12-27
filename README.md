@@ -238,7 +238,8 @@ class Action(ABC):
 
 Every built-in `Action` is a generated class, constructed with its own configuration parameters
 and called with one main input value. What a container is given is turned into actions once, at
-construction. A container holding an async step is run only through `acall`.
+construction. A container holding an async step is run only through `acall`. `retry`, `parallel`, `tap` and `fallback`
+read their input more than once, so they refuse a one-shot iterator such as a generator.
 
 | Container       | Package        | Description                                                                                                        |
 |-----------------|----------------|--------------------------------------------------------------------------------------------------------------------|
@@ -288,6 +289,10 @@ Shout()("hi")                             # -> 'HI'
 `__init__`/`__call__`/`acall`/`act` — nothing about the source function's own signature is lost
 or flattened into `(*args, **kwargs)`. Sync functions support `__call__`, while `async def`
 functions generate native `acall` methods.
+
+Settings of `@validate_call` and `@log_this` on the function are kept by the action. A container
+around an action logs its own input at `DEBUG`, also a value the action excludes — see
+[Decorators on the source function](https://github.com/simplibs/simplibs-actions/blob/main/docs/README_CREATOR.md#decorators-on-the-source-function).
 
 Generated actions log through `simplibs-validate`'s `log_this` under the module of the source
 function, so the records follow your application's logging configuration; large arguments and
@@ -350,6 +355,14 @@ except SimplibsActionsError as error:
 | `ACTIONS_RETRY_INVALID_ATTEMPTS_ERROR` | `ParamError` | `ValueError` | `retry` is given fewer than one attempt |
 | `ACTIONS_CREATOR_INSTANCE_NOT_ALLOWED_ERROR` | `ParamError` | `TypeError` | `create_action` receives an Action instance |
 | `ACTIONS_CREATOR_CHECK_RETURN_WITHOUT_VALIDATIONS_ERROR` | `ParamError` | `ValueError` | `check_return=True` with `use_validations=False` |
+| `ACTIONS_CREATOR_VALIDATE_CALL_WITHOUT_VALIDATIONS_ERROR` | `ParamError` | `ValueError` | `use_validations=False` for a function with `@validate_call` |
+| `ACTIONS_STOP_ITERATION_ERROR` | `ParamError` | `RuntimeError` | A sync step raises `StopIteration` under `acall` |
+| `ACTIONS_ONE_SHOT_ITERATOR_ERROR` | `ParamError` | `TypeError` | A container that reads its input twice receives an iterator |
+| `ACTIONS_EMPTY_EXCEPTIONS_ERROR` | `ParamError` | `ValueError` | `retry` or `fallback` is given `exceptions=()` |
+| `ACTIONS_CREATOR_ASYNC_GENERATOR_ERROR` | `ParamError` | `TypeError` | `create_action` receives an async generator |
+| `ACTIONS_CREATOR_OPTION_ON_ACTION_CLASS_ERROR` | `ParamError` | `ValueError` | `exception=` or `check_return=True` for an `Action` class |
+| `ACTIONS_CREATOR_EMPTY_EXCEPTION_ERROR` | `ParamError` | `ValueError` | `exception=()` |
+| `ACTIONS_CREATOR_EXCEPTION_WITHOUT_EFFECT_ERROR` | `ParamError` | `ValueError` | `exception=` for a sync source with `use_validations=False` |
 | `ACTIONS_CREATOR_NO_PARAMETERS_ERROR` | `ParamError` | `TypeError` | The source function has no parameters |
 | `ACTIONS_CREATOR_MAIN_PARAM_NOT_FOUND_ERROR` | `ParamError` | `ValueError` | `main_param` names no parameter |
 | `ACTIONS_CREATOR_UNSUPPORTED_PARAM_KIND_ERROR` | `ParamError` | `TypeError` | A positional-only, `*args` or `**kwargs` parameter |
@@ -362,9 +375,34 @@ except SimplibsActionsError as error:
 | `ACTIONS_CREATOR_INVALID_CLASS_NAME_ERROR` | `ParamError` | `ValueError` | There is no usable class name |
 | `ACTIONS_TESTING_INVALID_USAGE_ERROR` | `ParamError` | `ValueError` | A testing tool is asked for a check that could not run |
 
-Two kinds of failure come from the libraries below and are **not** a `SimplibsActionsError`: a value
-of the wrong type (`ValidationError` of `simplibs-validate`), and a failing `Rule`, which raises its
-own card, also through `guard`. Exceptions of your own functions pass through unchanged.
+A value of the wrong type given to `create_action`, `to_action` or a built-in container raises a
+`ValidationError` that is a `SimplibsActionsError` too. A failing `Rule` used in `guard` raises its
+own card without the marker. Exceptions of your own functions pass through unchanged.
+
+### Marking the errors of your own actions
+
+Pass your library's marker as `exception=`, and the validation errors of that action can be caught
+under its name:
+
+```python
+from simplibs.actions import to_action
+
+class MyLibraryError(Exception):
+    """Marks the errors of my library."""
+
+@to_action(exception=MyLibraryError)
+def double(data: int) -> int:
+    return data * 2
+
+try:
+    double()("x")
+except MyLibraryError as error:
+    print(error.error_name)   # RULES_IS_INSTANCE_ERROR
+```
+
+An action without `exception=` raises the same errors without a marker. A sync call of an async
+action is caught by both `SimplibsActionsError` and your class. Details:
+[README_CREATOR](https://github.com/simplibs/simplibs-actions/blob/main/docs/README_CREATOR.md#marking-errors-with-exception).
 
 ---
 

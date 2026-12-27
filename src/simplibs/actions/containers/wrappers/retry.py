@@ -1,38 +1,18 @@
+from collections.abc import Iterator
 from typing import Any
 # Outers
 from ..._commons import is_usage_error
-from ...creator import create_action
-from .._commons import as_action
+from .._commons import as_action, container, raise_one_shot_iterator, raise_empty_exceptions
 # Inners
 from ._validations import raise_invalid_attempts
 
 
-def retry(
-    data: Any,
-    action: Any,
-    attempts: int = 3,
-    exceptions: type[BaseException] | tuple[type[BaseException], ...] = Exception,
-) -> Any:
-
-    inner = as_action(action)
-    last_exception: BaseException | None = None
-
-    # 1. Repeatedly attempt execution up to `attempts` limit
-    for _ in range(attempts):
-        try:
-            return inner(data)
-        except exceptions as exc:
-            # A usage mistake would only repeat itself
-            if is_usage_error(exc):
-                raise
-            last_exception = exc
-
-    # 2. Re-raise the last caught exception when all attempts are exhausted
-    raise last_exception
-
-
 async def _retry_async(data, action, attempts, exceptions):
     """The async path of `retry`."""
+
+    # A one-shot iterator cannot be used twice
+    if attempts > 1 and isinstance(data, Iterator):
+        raise_one_shot_iterator("retry", data)
 
     # 1. The same steps as the sync path, awaited
     inner = as_action(action)
@@ -50,6 +30,10 @@ async def _retry_async(data, action, attempts, exceptions):
 def _check(self) -> None:
     """Turn the configured steps into actions, once; a wrong one fails here."""
 
+    # Catching nothing would silently switch the container off
+    if self.exceptions == ():
+        raise_empty_exceptions()
+
     # 1. Store the actions, so no call has to convert them again
     self.action = as_action(self.action)
     
@@ -65,39 +49,59 @@ def _is_async(self) -> bool:
     return self.action.is_async
 
 
-retry = create_action(
-    retry,
-    _async_func=_retry_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
-"""
-Retries `action` over `data` up to `attempts` times total on failure.
+@container(_async_func=_retry_async, _check_init=_check, _is_async_getter=_is_async)
+def retry(
+    data: Any,
+    action: Any,
+    attempts: int = 3,
+    exceptions: type[BaseException] | tuple[type[BaseException], ...] = Exception,
+) -> Any:
+    """
+    Retries `action` over `data` up to `attempts` times total on failure.
 
-Init Params:
-    action (Action | Rule | Callable[[Any], Any]): The action to retry.
-    attempts (int): Total number of attempts, not extra retries beyond
-        the first (`attempts=3` means 3 tries total). Must be >= 1.
-    exceptions (type[BaseException] | tuple[type[BaseException], ...]):
-        Which exception types trigger a retry. Defaults to `Exception` —
-        narrow this whenever possible so errors meant to fail immediately
-        don't get silently retried.
+    Init Params:
+        action (Action | Rule | Callable[[Any], Any]): The action to retry.
+        attempts (int): Total number of attempts, not extra retries beyond
+            the first (`attempts=3` means 3 tries total). Must be >= 1.
+        exceptions (type[BaseException] | tuple[type[BaseException], ...]):
+            Which exception types trigger a retry. Defaults to `Exception` —
+            narrow this whenever possible so errors meant to fail immediately
+            don't get silently retried.
 
-Main Param:
-    data (Any): The value passed to `action` on every attempt.
+    Main Param:
+        data (Any): The value passed to `action` on every attempt.
 
-Output:
-    Any: `action`'s result from the first successful attempt.
+    Output:
+        Any: `action`'s result from the first successful attempt.
 
-Raises the last caught exception if every attempt fails. Callable both
-synchronously (`retry(action=...)(data)`) and asynchronously
-(`await retry(action=...).acall(data)`) — each attempt awaits `action`
-via its own `.acall(...)`.
+    Raises the last caught exception if every attempt fails. Callable both
+    synchronously (`retry(action=...)(data)`) and asynchronously
+    (`await retry(action=...).acall(data)`) — each attempt awaits `action`
+    via its own `.acall(...)`.
 
-Example:
-    >>> retry(action=flaky_call, attempts=5)(payload)
-"""
+    Example:
+        >>> retry(action=flaky_call, attempts=5)(payload)
+    """
+
+    # A one-shot iterator cannot be used twice
+    if attempts > 1 and isinstance(data, Iterator):
+        raise_one_shot_iterator("retry", data)
+
+    inner = as_action(action)
+    last_exception: BaseException | None = None
+
+    # 1. Repeatedly attempt execution up to `attempts` limit
+    for _ in range(attempts):
+        try:
+            return inner(data)
+        except exceptions as exc:
+            # A usage mistake would only repeat itself
+            if is_usage_error(exc):
+                raise
+            last_exception = exc
+
+    # 2. Re-raise the last caught exception when all attempts are exhausted
+    raise last_exception
 
 
 _DESIGN_NOTES = """

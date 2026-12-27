@@ -6,6 +6,7 @@ from ..exceptions import SimplibsActionsError
 _USAGE_ERRORS = frozenset({
     "ACTIONS_CALL_REQUIRES_ACALL_ERROR",
     "ACTIONS_PREDICATE_ASYNC_ERROR",
+    "ACTIONS_ONE_SHOT_ITERATOR_ERROR",
 })
 
 

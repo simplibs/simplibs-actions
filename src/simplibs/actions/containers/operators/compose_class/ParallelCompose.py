@@ -3,7 +3,7 @@ from ....base_class import Action
 from ..parallel import parallel
 
 
-class ParallelCompose(parallel):
+class ParallelCompose(parallel):  # type: ignore[misc, valid-type]
     """Self-flattening variant of `parallel`, used internally by `Action.__and__`.
 
     Composing two actions via `&` should never nest a Parallel inside

@@ -1,8 +1,9 @@
 import asyncio
 import functools
 import logging
+from typing import Any, Callable, Iterable
+
 import pytest
-from typing import Any
 from simplibs.exception.testing import assert_exception_function
 from simplibs.exception.exceptions import ParamError, ValidationError
 from simplibs.actions import (
@@ -24,6 +25,7 @@ from simplibs.actions import (
     to_action,
 )
 from simplibs.rules import UserRule
+from simplibs.validate import validate_call, log_this
 
 
 def _greet(data: dict, prefix: str = "Hi") -> str:
@@ -552,13 +554,18 @@ def test_the_steps_are_stored_as_actions(build, attribute) -> None:
     assert all(isinstance(step, Action) for step in getattr(build(), attribute))
 
 
+@to_action
+def _to_number(data: str) -> int:
+    return int(data)
+
+
 @pytest.mark.parametrize("build, failed_steps", [
-    (lambda: sequence(steps=(int,)), 1),
-    (lambda: parallel(branches=(int,)), 1),
-    (lambda: fallback(action=int, on_error=int), 2),
-    (lambda: branch(condition=bool, then_branch=int), 1),
-    (lambda: for_each(action=int), 1),
-    (lambda: retry(action=int), 3),
+    (lambda: sequence(steps=(_to_number(),)), 1),
+    (lambda: parallel(branches=(_to_number(),)), 1),
+    (lambda: fallback(action=_to_number(), on_error=_to_number()), 2),
+    (lambda: branch(condition=bool, then_branch=_to_number()), 1),
+    (lambda: for_each(action=_to_number()), 1),
+    (lambda: retry(action=_to_number()), 3),
 ])
 def test_a_composing_container_leaves_the_logging_to_the_steps(build, failed_steps: int, caplog) -> None:
     with caplog.at_level(logging.ERROR), pytest.raises((ValueError, ValidationError)):
@@ -572,3 +579,330 @@ def test_the_action_carries_the_docstring_of_its_source() -> None:
         return data
 
     assert create_action(source).__doc__ == "Return the number."
+
+
+# ----------------------------------------------------------------------
+# exception= — the marker of the action's owner
+# ----------------------------------------------------------------------
+class LibraryError(Exception):
+    pass
+
+
+class OtherError(Exception):
+    pass
+
+
+@to_action(exception=LibraryError)
+def _marked_repeat(text: str, times: int = 2) -> str:
+    return text * times
+
+
+@to_action(exception=LibraryError, check_return=True)
+def _marked_wrong_return(data: int) -> int:
+    return "x"  # type: ignore[return-value]
+
+
+@to_action(exception=LibraryError)
+async def _marked_fetch(text: str) -> str:
+    return text
+
+
+@pytest.mark.parametrize("failing", [
+    lambda: _marked_repeat(times="x"),
+    lambda: _marked_repeat()(5),
+    lambda: _marked_repeat.act(text=5),
+    lambda: _marked_wrong_return()(1),
+    lambda: asyncio.run(_marked_repeat().acall(5)),
+    lambda: asyncio.run(_marked_fetch().acall(5)),
+    lambda: sequence(steps=(_marked_repeat(),))(5),
+])
+def test_validation_errors_carry_the_marker_of_the_owner(failing: Callable[[], Any]) -> None:
+    with pytest.raises(LibraryError) as caught:
+        failing()
+    assert isinstance(caught.value, ValidationError)
+    assert not isinstance(caught.value, SimplibsActionsError)
+
+
+@pytest.mark.parametrize("failing", [
+    lambda: create_action(5),
+    lambda: create_action(str, use_logging="no"),
+    lambda: create_action(str, exception=int),
+    lambda: to_action(class_name=5)(str),
+    lambda: branch(condition=bool, then_branch=5),
+    lambda: fallback(action=str, exceptions=5),
+    lambda: for_each(action=5),
+    lambda: guard(rule=5),
+    lambda: lambda_action(func=5),
+    lambda: log_action(logger=5),
+    lambda: parallel(branches=()),
+    lambda: retry(action=str, attempts="3"),
+    lambda: sequence(steps=5),
+    lambda: tap(action=5),
+])
+def test_errors_of_the_library_carry_its_marker(failing: Callable[[], Any]) -> None:
+    with pytest.raises(SimplibsActionsError):
+        failing()
+
+
+def test_a_tuple_of_markers() -> None:
+    def upper(data: str) -> str:
+        return data.upper()
+
+    action = create_action(upper, exception=(LibraryError, OtherError))
+    with pytest.raises(LibraryError) as caught:
+        action()(5)
+    assert isinstance(caught.value, OtherError)
+
+
+def test_an_action_without_a_marker_stays_unmarked() -> None:
+    @to_action
+    def plain(data: int) -> int:
+        return data
+
+    with pytest.raises(ValidationError) as caught:
+        plain()("x")
+    assert not isinstance(caught.value, SimplibsActionsError)
+
+
+@pytest.mark.parametrize("use_validations", [True, False])
+def test_a_refused_sync_call_carries_both_markers(use_validations: bool) -> None:
+    @to_action(exception=LibraryError, use_validations=use_validations)
+    async def step(data: int) -> int:
+        return data
+
+    with pytest.raises(LibraryError) as caught:
+        step()(1)
+    assert isinstance(caught.value, SimplibsActionsError)
+    assert isinstance(caught.value, TypeError)
+    assert caught.value.error_name == "ACTIONS_CALL_REQUIRES_ACALL_ERROR"
+    assert "test_create_action.py" in str(caught.value)
+
+
+def test_exceptions_of_the_function_are_not_changed() -> None:
+    @to_action(exception=LibraryError)
+    def broken(data: int) -> int:
+        raise KeyError(data)
+
+    with pytest.raises(KeyError) as caught:
+        broken()(1)
+    assert not isinstance(caught.value, LibraryError)
+
+
+def test_a_marker_on_validate_call_is_joined_with_the_marker_of_the_factory() -> None:
+    @to_action(exception=OtherError)
+    @validate_call(exception=LibraryError)
+    def stacked(data: int) -> int:
+        return data
+
+    with pytest.raises(LibraryError) as caught:
+        stacked()("x")
+    assert isinstance(caught.value, OtherError)
+
+
+@pytest.mark.parametrize("options, error_name", [
+    ({"exception": LibraryError, "use_validations": False}, "ACTIONS_CREATOR_EXCEPTION_WITHOUT_EFFECT_ERROR"),
+    ({"exception": ()}, "ACTIONS_CREATOR_EMPTY_EXCEPTION_ERROR"),
+])
+def test_an_option_that_marks_nothing_is_refused(options: dict[str, Any], error_name: str) -> None:
+    def plain(data: int) -> int:
+        return data
+
+    with pytest.raises(ParamError) as caught:
+        create_action(plain, **options)
+    assert caught.value.error_name == error_name
+
+
+# ----------------------------------------------------------------------
+# Settings of @validate_call / @log_this on the source function
+# ----------------------------------------------------------------------
+def _positive(value: int) -> bool:
+    return value > 0
+
+
+def test_overrides_apply_to_the_input_and_to_the_constructor() -> None:
+    @to_action
+    @validate_call(overrides={"data": _positive, "step": _positive})
+    def add(data: int, step: int = 1) -> int:
+        return data + step
+
+    assert add(step=2)(1) == 3
+    for failing in (lambda: add(step=0), lambda: add()(-5), lambda: add.act(data=-5),
+                    lambda: asyncio.run(add().acall(-5))):
+        with pytest.raises(ValidationError):
+            failing()
+
+
+def test_check_limits_every_generated_layer() -> None:
+    @to_action
+    @validate_call(check=("data",))
+    def pick(data: int, other: int = 0) -> int:
+        return data
+
+    assert pick(other="unchecked")(1) == 1
+    with pytest.raises(ValidationError):
+        pick()("x")
+
+
+def test_check_return_of_the_decorator_is_kept() -> None:
+    @to_action
+    @validate_call(check_return=True)
+    def wrong(data: int) -> int:
+        return "x"  # type: ignore[return-value]
+
+    with pytest.raises(ValidationError):
+        wrong()(1)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_materialize_iterators_applies_to_input_and_constructor(asynchronous: bool) -> None:
+    @to_action
+    @validate_call(materialize_iterators=True)
+    def join(data: Iterable[int], extra: Iterable[int]) -> list:
+        return [*data, *extra]
+
+    action = join(extra=(i for i in (3,)))
+    values = (i for i in (1, 2))
+    result = asyncio.run(action.acall(values)) if asynchronous else action(values)
+    assert result == [1, 2, 3]
+
+
+def test_materialize_iterators_only_for_the_input() -> None:
+    @to_action
+    @validate_call(materialize_iterators=True)
+    def total(data: Iterable[int], start: int = 0) -> int:
+        return sum(data, start)
+
+    assert total()(i for i in (1, 2)) == 3
+
+
+def test_log_this_settings_are_kept(caplog: pytest.LogCaptureFixture) -> None:
+    @to_action
+    @log_this(exclude=("password",), level=logging.INFO)
+    def login(data: str, password: str = "") -> str:
+        return data
+
+    with caplog.at_level(logging.DEBUG, logger=__name__):
+        login(password="SECRET")("bob")
+    assert caplog.records and all(r.levelno == logging.INFO for r in caplog.records)
+    assert "SECRET" not in caplog.text
+
+
+def test_a_failure_does_not_log_the_excluded_value(caplog: pytest.LogCaptureFixture) -> None:
+    @to_action
+    @log_this(exclude=("data",))
+    def fail(data: str) -> str:
+        raise ValueError(data)
+
+    with caplog.at_level(logging.DEBUG, logger=__name__), pytest.raises(ValueError):
+        fail()("SECRET")
+    assert "SECRET" not in caplog.text
+
+
+def test_use_logging_false_wins_over_log_this(caplog: pytest.LogCaptureFixture) -> None:
+    @to_action(use_logging=False)
+    @log_this
+    def quiet(data: int) -> int:
+        return data
+
+    with caplog.at_level(logging.DEBUG):
+        quiet()(1)
+    assert caplog.text == ""
+
+
+def test_validate_call_without_validations_is_refused() -> None:
+    @validate_call
+    def plain(data: int) -> int:
+        return data
+
+    with pytest.raises(ParamError) as caught:
+        create_action(plain, use_validations=False)
+    assert caught.value.error_name == "ACTIONS_CREATOR_VALIDATE_CALL_WITHOUT_VALIDATIONS_ERROR"
+
+
+# ----------------------------------------------------------------------
+# One-shot iterators, StopIteration and options without effect
+# ----------------------------------------------------------------------
+def _iterator() -> Any:
+    return iter((1, 2, 3))
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("build", [
+    lambda: retry(action=identity()),
+    lambda: parallel(branches=(identity(), identity())),
+    lambda: identity() & identity(),
+    lambda: tap(action=identity()),
+    lambda: fallback(action=identity()),
+    lambda: fallback(action=tap(action=identity())),
+    lambda: retry(action=tap(action=identity()), attempts=1),
+])
+def test_a_one_shot_iterator_is_not_used_twice(build: Callable[[], Any], asynchronous: bool) -> None:
+    action = build()
+    with pytest.raises(SimplibsActionsError) as caught:
+        asyncio.run(action.acall(_iterator())) if asynchronous else action(_iterator())
+    assert caught.value.error_name == "ACTIONS_ONE_SHOT_ITERATOR_ERROR"
+
+
+def test_a_one_shot_iterator_used_once_is_accepted() -> None:
+    assert retry(action=for_each(action=identity()), attempts=1)(_iterator()) == [1, 2, 3]
+    assert len(parallel(branches=(for_each(action=identity()),))(_iterator())) == 1
+
+
+def _next_item(data: list) -> object:
+    return next(iter(data))
+
+
+@pytest.mark.parametrize("build", [
+    lambda: lambda_action(func=_next_item),
+    lambda: create_action(_next_item, use_validations=False)(),
+    lambda: sequence(steps=(_next_item,)),
+])
+def test_stop_iteration_does_not_hang_an_async_pipeline(build: Callable[[], Any]) -> None:
+    with pytest.raises(SimplibsActionsError) as caught:
+        asyncio.run(asyncio.wait_for(build().acall([]), 5))
+    assert caught.value.error_name == "ACTIONS_STOP_ITERATION_ERROR"
+
+
+def test_stop_iteration_carries_the_marker_of_the_owner() -> None:
+    @to_action(exception=LibraryError)
+    def first(data: list) -> object:
+        return next(iter(data))
+
+    with pytest.raises(LibraryError):
+        asyncio.run(first().acall([]))
+
+
+def test_an_async_generator_is_refused() -> None:
+    async def numbers(data: int) -> int:
+        yield data  # type: ignore[misc]
+
+    with pytest.raises(SimplibsActionsError) as caught:
+        create_action(numbers)
+    assert caught.value.error_name == "ACTIONS_CREATOR_ASYNC_GENERATOR_ERROR"
+
+
+@pytest.mark.parametrize("options", [{"exception": LibraryError}, {"check_return": True}])
+def test_an_option_on_an_action_class_is_refused(options: dict[str, Any]) -> None:
+    with pytest.raises(SimplibsActionsError) as caught:
+        create_action(identity, **options)
+    assert caught.value.error_name == "ACTIONS_CREATOR_OPTION_ON_ACTION_CLASS_ERROR"
+
+
+@pytest.mark.parametrize("build", [
+    lambda: retry(action=str, exceptions=()),
+    lambda: fallback(action=str, exceptions=()),
+])
+def test_empty_exceptions_are_refused(build: Callable[[], Any]) -> None:
+    with pytest.raises(SimplibsActionsError) as caught:
+        build()
+    assert caught.value.error_name == "ACTIONS_EMPTY_EXCEPTIONS_ERROR"
+
+
+@pytest.mark.parametrize("build", [
+    lambda: lambda_action(func=int),
+    lambda: guard(rule=bool),
+])
+def test_a_handled_error_is_not_logged(build: Callable[[], Any], caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.ERROR):
+        fallback(action=build())("")
+    assert caplog.records == []

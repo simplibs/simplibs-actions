@@ -1,9 +1,9 @@
-import asyncio
 from abc import ABC, abstractmethod
 from typing import Any
 from simplibs.rules import Rule
 # Inners
 from .._validations import raise_action_class_not_instance
+from .._commons import to_thread
 from ._validations import raise_invalid_action_target
 
 
@@ -61,7 +61,7 @@ class Action(ABC):
         that case. See `create_call`'s own design notes for exactly how
         that override is generated.
         """
-        return await asyncio.to_thread(self.__call__, data)
+        return await to_thread(self.__call__, data)
 
     # ----------------------------------------------------------------------
     # 2) Operator-Based Composition — Forward Direction (self on the left)

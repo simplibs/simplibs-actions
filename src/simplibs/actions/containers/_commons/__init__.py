@@ -1,6 +1,8 @@
 from .as_action import as_action
 from .as_predicate import as_predicate
 from .gather_or_cancel import gather_or_cancel
+from .container import container
+from ._validations import raise_one_shot_iterator, raise_empty_exceptions
 
 
 _DESIGN_NOTES = """
@@ -14,6 +16,9 @@ arbitrary runnables into unified `Action` instances and condition inputs into ex
 
 | Component      | Type     | Description                                                                     |
 | :------------- | :------- | :------------------------------------------------------------------------------ |
+| `container` | Function | Builds a built-in container from a function. |
+| `raise_one_shot_iterator` | Function | The card for a one-shot iterator used twice. |
+| `raise_empty_exceptions` | Function | The card for `exceptions=()`. |
 | `as_action`    | Alias    | Direct shorthand for `Action.resolve_action` to normalize runnables to Actions. |
 | `as_predicate` | Function | Normalizes `Rule` instances or callables into unified boolean-returning methods.|
 | `_validations` | Folder | The error cards of this folder. |

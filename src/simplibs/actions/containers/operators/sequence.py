@@ -1,23 +1,7 @@
 from typing import Any
 from simplibs.types import tuple_not_empty
 # Outers
-from ...creator import create_action
-from .._commons import as_action
-
-
-def sequence(
-    data: Any,
-    steps: tuple_not_empty,
-) -> Any:
-
-    # 1. Resolve every step before the first one runs
-    actions = [as_action(step) for step in steps]
-
-    # 2. Feed the result of one step into the next
-    for action in actions:
-        data = action(data)
-
-    return data
+from .._commons import as_action, container
 
 
 async def _sequence_async(data, steps):
@@ -44,37 +28,44 @@ def _is_async(self) -> bool:
     return any(step.is_async for step in self.steps)
 
 
-sequence = create_action(
-    sequence,
-    _async_func=_sequence_async,
-    _check_init=_check,
-    _is_async_getter=_is_async,
-    _log_exceptions=False,
-)
-"""
-Chains any number of steps left to right, threading the output of each
-step into the next.
+@container(_async_func=_sequence_async, _check_init=_check, _is_async_getter=_is_async)
+def sequence(
+    data: Any,
+    steps: tuple_not_empty,
+) -> Any:
+    """
+    Chains any number of steps left to right, threading the output of each
+    step into the next.
 
-Init Params:
-    steps (tuple_not_empty[Action | Rule | Callable[[Any], Any]]): The steps to
-        run in order. Must contain at least one step.
+    Init Params:
+        steps (tuple_not_empty[Action | Rule | Callable[[Any], Any]]): The steps to
+            run in order. Must contain at least one step.
 
-Main Param:
-    data (Any): The initial input fed to the first step.
+    Main Param:
+        data (Any): The initial input fed to the first step.
 
-Output:
-    Any: The final step's return value.
+    Output:
+        Any: The final step's return value.
 
-For the self-flattening variant `Action.then`/`>>` actually builds under
-the hood, see `SequenceCompose` in `compose_class/`. Callable both
-synchronously (`sequence(steps=(...))(data)`) and asynchronously
-(`await sequence(steps=(...)).acall(data)`) — each step resolves to
-whichever calling convention fits it best.
+    For the self-flattening variant `Action.then`/`>>` actually builds under
+    the hood, see `SequenceCompose` in `compose_class/`. Callable both
+    synchronously (`sequence(steps=(...))(data)`) and asynchronously
+    (`await sequence(steps=(...)).acall(data)`) — each step resolves to
+    whichever calling convention fits it best.
 
-Example:
-    >>> sequence(steps=(strip, upper))("  hello  ")
-    'HELLO'
-"""
+    Example:
+        >>> sequence(steps=(strip, upper))("  hello  ")
+        'HELLO'
+    """
+
+    # 1. Resolve every step before the first one runs
+    actions = [as_action(step) for step in steps]
+
+    # 2. Feed the result of one step into the next
+    for action in actions:
+        data = action(data)
+
+    return data
 
 
 _DESIGN_NOTES = """

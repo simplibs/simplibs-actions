@@ -1,15 +1,58 @@
 from typing import Any
 # Outers
-from ...creator import create_action
-from .._commons import as_predicate
+from .._commons import as_predicate, container
 # Inners
 from ._validations import raise_guard_failed
 
 
+def _check(self) -> None:
+    """Refuse a wrong configuration at construction."""
+
+    # 1. Fail at construction, not at the first call
+    as_predicate(self.rule)
+
+
+@container(_check_init=_check)
 def guard(
     data: Any,
     rule: Any,
 ) -> Any:
+    """
+    Hard gate — passes `data` through unchanged if `rule` holds, otherwise raises.
+
+    Init Params:
+        rule (Rule | Callable[[Any], bool]): The predicate `data` must satisfy.
+            Accepts a `Rule` instance (uses its own `.build_exception` on
+            failure for a specific diagnostic) or a plain callable returning
+            `bool` (raises a structured `ParamError` on failure).
+
+    Main Param:
+        data (Any): The value being checked against `rule`.
+
+    Output:
+        Any: The original `data`, unchanged, if `rule` holds.
+
+    `guard` is the container `Action.resolve_action` wraps every bare `Rule`
+    into. This makes it the single foundation for three reflected operators
+    between `Rule` and `Action`:
+
+        rule >> action   # "check, then continue" (Sequence)
+        rule & action    # "check AND run" (Parallel)
+        rule | action    # "check, on failure run instead" (Fallback)
+
+    Anyone changing this file's raise-on-failure behavior is silently
+    changing the meaning of all three operators at once — not just this one
+    container. See `Action`'s own docs for the full reflected-operator story.
+
+    Example:
+        >>> is_positive = greater_than(0)
+        >>> guard(rule=is_positive)(5)
+        5
+        >>> guard(rule=is_positive)(-5)
+        Traceback (most recent call last):
+            ...
+        simplibs.exception.ParamError: Guard evaluation failed...
+    """
 
     # 1. Normalize rule into a bool-returning predicate
     predicate = as_predicate(rule)
@@ -24,52 +67,6 @@ def guard(
 
     # 4. Raise standard structured exception on guard failure
     raise_guard_failed(data)
-
-
-def _check(self) -> None:
-    """Refuse a wrong configuration at construction."""
-
-    # 1. Fail at construction, not at the first call
-    as_predicate(self.rule)
-
-
-guard = create_action(guard, _check_init=_check)
-"""
-Hard gate — passes `data` through unchanged if `rule` holds, otherwise raises.
-
-Init Params:
-    rule (Rule | Callable[[Any], bool]): The predicate `data` must satisfy.
-        Accepts a `Rule` instance (uses its own `.build_exception` on
-        failure for a specific diagnostic) or a plain callable returning
-        `bool` (raises a structured `ParamError` on failure).
-
-Main Param:
-    data (Any): The value being checked against `rule`.
-
-Output:
-    Any: The original `data`, unchanged, if `rule` holds.
-
-`guard` is the container `Action.resolve_action` wraps every bare `Rule`
-into. This makes it the single foundation for three reflected operators
-between `Rule` and `Action`:
-
-    rule >> action   # "check, then continue" (Sequence)
-    rule & action    # "check AND run" (Parallel)
-    rule | action    # "check, on failure run instead" (Fallback)
-
-Anyone changing this file's raise-on-failure behavior is silently
-changing the meaning of all three operators at once — not just this one
-container. See `Action`'s own docs for the full reflected-operator story.
-
-Example:
-    >>> is_positive = greater_than(0)
-    >>> guard(rule=is_positive)(5)
-    5
-    >>> guard(rule=is_positive)(-5)
-    Traceback (most recent call last):
-        ...
-    simplibs.exception.ParamError: Guard evaluation failed...
-"""
 
 
 _DESIGN_NOTES = """
