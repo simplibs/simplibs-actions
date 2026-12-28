@@ -5,7 +5,7 @@ from ..._commons import is_async_callable, to_thread
 from ..._validations import raise_async_action_requires_acall_error
 from ...base_class import Action
 from ..._validations import raise_action_class_not_instance
-from .._commons import container
+from .._commons.container import container
 
 
 async def _lambda_action_async(data, func):
@@ -80,6 +80,16 @@ def lambda_action(
         raise_async_action_requires_acall_error(func)
 
     return result
+
+
+def _repr(self) -> str:
+    """Name the wrapped function, so a pipeline of raw functions stays readable."""
+
+    name = getattr(self.func, "__name__", None)
+    return f"lambda_action({name})" if name else "lambda_action"
+
+
+lambda_action.__repr__ = _repr  # type: ignore[method-assign, assignment]
 
 
 _DESIGN_NOTES = """

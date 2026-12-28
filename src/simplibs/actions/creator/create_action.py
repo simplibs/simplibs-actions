@@ -8,7 +8,7 @@ from simplibs.validate import (
     unwrap_call_decorators,
 )
 # Outers
-from ..base_class import Action
+from ..base_class.Action import Action
 from ..exceptions import SimplibsActionsError
 from .._commons import is_async_callable
 # Inners
@@ -269,6 +269,10 @@ def create_action(
     # 12. Keep the module of the source, so logs and reprs name the right place
     _module = getattr(_func, "__module__", None) or __name__
 
+    # 12.1 `repr` shows the name the author knows; a lambda only has the class name
+    _source_name = getattr(_func, "__name__", "")
+    _repr_name = class_name or (_source_name if _source_name.isidentifier() else _class_name)
+
     # 13. Assemble the class dict
     attrs: dict[str, Any] = {
         "__doc__": _func.__doc__,
@@ -279,6 +283,7 @@ def create_action(
         "act": wrap(act),
         "is_async": property(attrgetter("_holds_async")) if _is_async_getter else _is_async,
         "_main_name": _main_param.name,
+        "_repr_name": _repr_name,
     }
     if aact is not None:
         attrs["_aact"] = wrap(aact)

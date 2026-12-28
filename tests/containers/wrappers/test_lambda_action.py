@@ -101,3 +101,11 @@ def test_lambda_action_contract(subtests: Any) -> None:
 def test_acall_runs_a_sync_func_in_a_worker_thread() -> None:
     ran_in = asyncio.run(lambda_action(func=lambda _: threading.get_ident()).acall(None))
     assert ran_in != threading.get_ident()
+
+
+def test_repr_of_a_callable_without_a_name() -> None:
+    from functools import partial
+
+    from simplibs.actions import lambda_action
+
+    assert repr(lambda_action(func=partial(int, base=2))) == "lambda_action"

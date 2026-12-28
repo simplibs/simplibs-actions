@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Sequence, cast
 from simplibs.sentinels import UNSET
 from simplibs.exception.testing import assert_function_raises
 # Outers
@@ -42,7 +42,7 @@ def assert_action_raises(
         and not isinstance(expected_exception_type, type)
     )
 
-    if is_sequence and len(expected_exception_type) != len(invalid_values):
+    if is_sequence and len(cast(Sequence, expected_exception_type)) != len(invalid_values):
         raise_invalid_assert_usage(
             "expected_exception_type",
             "expected_exception_type sequence must have the same length as invalid_values.",
@@ -60,7 +60,9 @@ def assert_action_raises(
         return lambda: action(val)
 
     for index, value in enumerate(invalid_values):
-        current_type = expected_exception_type[index] if is_sequence else expected_exception_type
+        current_type: Any = (
+            cast(Sequence, expected_exception_type)[index] if is_sequence else expected_exception_type
+        )
 
         assert_function_raises(
             subtests,

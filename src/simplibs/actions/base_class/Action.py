@@ -38,6 +38,24 @@ class Action(ABC):
     # Defaults to False for synchronous/hand-written actions.
     is_async: bool = False
 
+    def __repr__(self) -> str:
+        """The composition of the action: names of its steps, never their values."""
+
+        cls = type(self)
+        name = getattr(cls, "_repr_name", cls.__name__)
+
+        # 1. Collect the actions held in the slots, inherited slots included
+        steps: list[str] = []
+        for klass in reversed(cls.__mro__):
+            slots = klass.__dict__.get("__slots__", ())
+            for slot in (slots,) if isinstance(slots, str) else slots:
+                value = getattr(self, slot, None)
+                items = value if isinstance(value, tuple) else (value,)
+                steps.extend(repr(item) for item in items if isinstance(item, Action))
+
+        # 2. A leaf action is just its name
+        return f"{name}({', '.join(steps)})" if steps else name
+
     # ----------------------------------------------------------------------
     # 1) Executable Interface
     # ----------------------------------------------------------------------
@@ -277,4 +295,8 @@ the class it generates, so a top-level import would form the circle
 `base_class -> containers -> creator -> base_class`. The base class cannot know
 its own operators without naming the containers, so the circle is real and no
 restructuring removes it.
+
+## `__repr__` shows composition, never values
+Parameter values can hold passwords, and `repr` ends up in log records, so only the names of
+the action and of the actions in its slots are printed.
 """

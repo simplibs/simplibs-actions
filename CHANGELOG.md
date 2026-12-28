@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.2.0] - 2026-12-28
+
+### ✨ Added
+
+* **A readable `repr`.** An action prints as its composition, for example
+  `sequence(strip, shout)`, without parameter values. Log records of containers use it too.
+
+### 🐛 Fixed
+
+* **`log_action` could log nothing without a word** when a callable handed back a coroutine
+  (`lambda v: alog(v)`). It now raises `ACTIONS_LOG_ACTION_ASYNC_LOGGER_ERROR`, which `fallback`
+  and `retry` do not absorb.
+* Log records no longer carry `_validate_call=True` (fixed in `simplibs-validate` 1.3.1).
+* Two README lists and a table of contents rendered as one line.
+
+### 📋 Improved
+
+* `mypy` reports no errors in the library.
+* Documentation of one-shot iterators in the conditions of `guard` and `branch`.
+* Requires `simplibs-exception>=1.5.1` and `simplibs-validate>=1.3.1`.
+
+---
+
 ## [1.1.0] - 2026-12-27
 
 ### ✨ Added

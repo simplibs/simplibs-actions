@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 # Outers
 from ..._commons import is_usage_error
 from .._commons import as_action, container, raise_one_shot_iterator, raise_empty_exceptions
@@ -24,7 +24,7 @@ async def _retry_async(data, action, attempts, exceptions):
             if is_usage_error(exc):
                 raise
             last_exception = exc
-    raise last_exception
+    raise cast(BaseException, last_exception)
 
 
 def _check(self) -> None:
@@ -101,7 +101,7 @@ def retry(
             last_exception = exc
 
     # 2. Re-raise the last caught exception when all attempts are exhausted
-    raise last_exception
+    raise cast(BaseException, last_exception)
 
 
 _DESIGN_NOTES = """

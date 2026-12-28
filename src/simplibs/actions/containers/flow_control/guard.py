@@ -1,6 +1,7 @@
 from typing import Any
 # Outers
-from .._commons import as_predicate, container
+from .._commons.as_predicate import as_predicate
+from .._commons.container import container
 # Inners
 from ._validations import raise_guard_failed
 

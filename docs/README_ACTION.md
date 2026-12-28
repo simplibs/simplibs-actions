@@ -63,6 +63,7 @@ Concrete subclasses arise two ways:
 * [`__or__`](#__or__)
 * [`__rand__` / `__ror__` / `__rrshift__`](#__rand__--__ror__--__rrshift__)
 * [`resolve_action`](#resolve_action)
+* [`__repr__`](#__repr__)
 
 [⬅️ Back to main README](../README.md#-the-action-class)
 
@@ -396,6 +397,24 @@ def resolve_action(obj: Any) -> "Action":
     # 4. Anything else is not a valid Action target
     raise_invalid_action_target(obj)
 ```
+
+[▲ Back to top](#-table-of-contents)
+
+---
+
+### `__repr__`
+
+Shows how an action is composed: its name and, in parentheses, the actions it holds. Values of
+parameters are never shown, so a password given to an action does not reach a log through it.
+
+```python
+strip() >> shout()              # -> sequence(strip, shout)
+retry(action=strip() >> len)    # -> retry(sequence(strip, lambda_action(len)))
+```
+
+* The name is the function's own, or `class_name` if one was given.
+* An alias shows the name of its container: `log_step` prints as `log_action`.
+* A hand-written `Action` shows its class name, and the actions it keeps in `__slots__`.
 
 [▲ Back to top](#-table-of-contents)
 

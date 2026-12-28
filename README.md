@@ -67,11 +67,11 @@ containers, or any `Action` a downstream library builds — with one function ca
 pip install simplibs-actions
 ```
 
-Requires Python 3.11+. Runtime dependencies (installed automatically):
-[`simplibs-rules`](https://pypi.org/project/simplibs-rules/) (conditions that act as pipeline steps),
-[`simplibs-validate`](https://pypi.org/project/simplibs-validate/) (`validate_call` and `log_this` on every generated action),
-[`simplibs-exception`](https://pypi.org/project/simplibs-exception/) (the error cards),
-[`simplibs-types`](https://pypi.org/project/simplibs-types/) (annotations such as `tuple_not_empty`) and
+Requires Python 3.11+. Runtime dependencies (installed automatically):  
+[`simplibs-rules`](https://pypi.org/project/simplibs-rules/) (conditions that act as pipeline steps),  
+[`simplibs-validate`](https://pypi.org/project/simplibs-validate/) (`validate_call` and `log_this` on every generated action),  
+[`simplibs-exception`](https://pypi.org/project/simplibs-exception/) (the error cards),  
+[`simplibs-types`](https://pypi.org/project/simplibs-types/) (annotations such as `tuple_not_empty`) and  
 [`simplibs-sentinels`](https://pypi.org/project/simplibs-sentinels/) (the `UNSET` marker).
 
 ---
@@ -230,6 +230,9 @@ class Action(ABC):
         ...
 ```
 
+Printing an action shows its composition, such as `sequence(strip, shout)`, without any
+parameter values.
+
 ➡️ Full method-by-method reference: [README_ACTION](https://github.com/simplibs/simplibs-actions/blob/main/docs/README_ACTION.md)
 
 ---
@@ -298,7 +301,7 @@ Generated actions log through `simplibs-validate`'s `log_this` under the module 
 function, so the records follow your application's logging configuration; large arguments and
 results are shortened. Pass `use_logging=False` to switch it off for one action.
 
-➡️ [README_CREATOR](https://github.com/simplibs/simplibs-actions/blob/main/docs/README_CREATOR.md) — `create_action` and every internal resolver/generator it's built from
+➡️ [README_CREATOR](https://github.com/simplibs/simplibs-actions/blob/main/docs/README_CREATOR.md) — `create_action` and every internal resolver/generator it's built from  
 ➡️ [README_DECORATOR](https://github.com/simplibs/simplibs-actions/blob/main/docs/README_DECORATOR.md) — `to_action`, the decorator interface
 
 ---

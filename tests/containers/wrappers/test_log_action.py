@@ -1,7 +1,11 @@
+import asyncio
 from typing import Any
+
+import pytest
 from simplibs.actions.testing import assert_action
 from simplibs.exception.exceptions import ValidationError
-from simplibs.actions.containers import log_action
+from simplibs.actions.containers import fallback, log_action, retry
+from simplibs.actions.exceptions import SimplibsActionsError
 
 
 def test_log_action_logs_data_without_prefix_and_returns_unchanged() -> None:
@@ -56,3 +60,26 @@ def test_log_action_contract(subtests: Any) -> None:
         construction_exception_type=ValidationError,
         verbose=False,
     )
+
+
+async def _alog(value: Any) -> None:
+    pass
+
+
+def test_log_action_refuses_a_coroutine_handed_back_by_the_logger() -> None:
+    action = log_action(logger=lambda value: _alog(value))
+
+    with pytest.raises(SimplibsActionsError) as sync_error:
+        action(1)
+    with pytest.raises(SimplibsActionsError):
+        asyncio.run(action.acall(1))
+
+    assert sync_error.value.error_name == "ACTIONS_LOG_ACTION_ASYNC_LOGGER_ERROR"
+
+
+def test_the_refusal_is_not_absorbed_by_fallback_or_retry() -> None:
+    broken = log_action(logger=lambda value: _alog(value))
+
+    for action in (fallback(action=broken), retry(action=broken)):
+        with pytest.raises(SimplibsActionsError):
+            action(1)

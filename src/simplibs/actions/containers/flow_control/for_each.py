@@ -1,6 +1,8 @@
 from typing import Any, Iterable
 # Outers
-from .._commons import as_action, gather_or_cancel, container
+from .._commons.as_action import as_action
+from .._commons import gather_or_cancel
+from .._commons.container import container
 # Inners
 from ._validations import raise_not_iterable
 

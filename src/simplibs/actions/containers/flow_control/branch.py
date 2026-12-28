@@ -1,6 +1,8 @@
 from typing import Any
 # Outers
-from .._commons import as_action, as_predicate, container
+from .._commons.as_action import as_action
+from .._commons.as_predicate import as_predicate
+from .._commons.container import container
 
 
 async def _branch_async(data, condition, then_branch, else_branch):

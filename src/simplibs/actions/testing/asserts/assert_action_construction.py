@@ -1,4 +1,4 @@
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Sequence, cast
 from simplibs.sentinels import UNSET
 from simplibs.exception import ValidationError
 from simplibs.exception.testing import assert_function_raises
@@ -45,7 +45,7 @@ def assert_action_construction(
         and not isinstance(expected_exception_type, type)
     )
 
-    if is_sequence and len(expected_exception_type) != len(invalid_init_params):
+    if is_sequence and len(cast(Sequence, expected_exception_type)) != len(invalid_init_params):
         raise_invalid_assert_usage(
             "expected_exception_type",
             "expected_exception_type sequence must have the same length as invalid_init_params.",
@@ -61,7 +61,9 @@ def assert_action_construction(
         return _call
 
     for index, (args, kwargs) in enumerate(invalid_init_params):
-        current_type = expected_exception_type[index] if is_sequence else expected_exception_type
+        current_type: Any = (
+            cast(Sequence, expected_exception_type)[index] if is_sequence else expected_exception_type
+        )
 
         assert_function_raises(
             subtests,

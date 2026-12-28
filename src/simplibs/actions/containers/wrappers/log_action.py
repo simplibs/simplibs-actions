@@ -1,9 +1,10 @@
+import inspect
 from typing import Any, Callable
 # Outers
 from ..._commons import is_async_callable
 # Inners
 from ._validations import raise_async_logger
-from .._commons import container
+from .._commons.container import container
 
 
 def _check(self) -> None:
@@ -17,7 +18,7 @@ def _check(self) -> None:
 @container(_check_init=_check)
 def log_action(
     data: Any,
-    logger: Callable[[Any], None],
+    logger: Callable[[Any], Any],
     message: str | None = None,
 ) -> Any:
     """
@@ -42,13 +43,18 @@ def log_action(
 
     # 1. Log with custom message prefix if provided
     if message:
-        logger(f"{message}: {data!r}")
+        result = logger(f"{message}: {data!r}")
 
     # 2. Log data directly without prefix
     else:
-        logger(data)
+        result = logger(data)
 
-    # 3. Pass original data through unchanged
+    # 3. `lambda v: alog(v)` is async without looking like it
+    if inspect.iscoroutine(result):
+        result.close()
+        raise_async_logger(logger)
+
+    # 4. Pass original data through unchanged
     return data
 
 
@@ -62,4 +68,8 @@ _DESIGN_NOTES = """
 ## Alias
 This container is also aliased as `log_step` in `wrappers/aliases/log_step.py` for pipelines
 where `log_step` reads more naturally in a sequence.
+
+## A logger that hands back a coroutine
+`is_async_callable` cannot see through `lambda v: alog(v)`, so the result of the logger is
+checked too. Only a coroutine is refused: a `Task` is already scheduled and does run.
 """

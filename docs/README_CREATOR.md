@@ -30,29 +30,29 @@ def create_action(
 
 ## 🧭 Table of Contents
 
-• Orchestrator
-  • [`create_action`](#create_action)
-• Resolvers
-  • [`resolve_param`](#resolve_param)
-  • [`resolve_class_name`](#resolve_class_name)
-• Creators
-  • [`create_init_and_slots`](#create_init_and_slots)
-  • [`create_call`](#create_call)
-  • [`create_act`](#create_act)
-• Creator helpers
-  • [`build_init_docstring`](#build_init_docstring)
-  • [`build_call_docstring`](#build_call_docstring)
-  • [`_describe_annotation`](#_describe_annotation)
-• Validations
-  • [`validate_param_kinds`](#validate_param_kinds)
-  • [`validate_param_names`](#validate_param_names)
-  • [`validate_params_annotations`](#validate_params_annotations)
-  • [`validate_return_annotations`](#validate_return_annotations)
-  • [`_verify_type_is_validatable`](#_verify_type_is_validatable)
-• Diagnostic raisers
-  • [`raise_action_instance_error`](#raise_action_instance_error)
-  • [`raise_no_parameters`](#raise_no_parameters)
-  • [`raise_main_param_not_found`](#raise_main_param_not_found)
+• Orchestrator  
+  • [`create_action`](#create_action)  
+• Resolvers  
+  • [`resolve_param`](#resolve_param)  
+  • [`resolve_class_name`](#resolve_class_name)  
+• Creators  
+  • [`create_init_and_slots`](#create_init_and_slots)  
+  • [`create_call`](#create_call)  
+  • [`create_act`](#create_act)  
+• Creator helpers  
+  • [`build_init_docstring`](#build_init_docstring)  
+  • [`build_call_docstring`](#build_call_docstring)  
+  • [`_describe_annotation`](#_describe_annotation)  
+• Validations  
+  • [`validate_param_kinds`](#validate_param_kinds)  
+  • [`validate_param_names`](#validate_param_names)  
+  • [`validate_params_annotations`](#validate_params_annotations)  
+  • [`validate_return_annotations`](#validate_return_annotations)  
+  • [`_verify_type_is_validatable`](#_verify_type_is_validatable)  
+• Diagnostic raisers  
+  • [`raise_action_instance_error`](#raise_action_instance_error)  
+  • [`raise_no_parameters`](#raise_no_parameters)  
+  • [`raise_main_param_not_found`](#raise_main_param_not_found)  
   • [Other diagnostic cards](#other-diagnostic-cards)
 
 [⬅️ Back to main README](../README.md#-creating-actions)

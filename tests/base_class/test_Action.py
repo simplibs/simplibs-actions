@@ -196,3 +196,37 @@ def test_the_default_acall_runs_a_sync_call_in_a_worker_thread() -> None:
 
     asyncio.run(Spy().acall(1))
     assert seen[0] != threading.get_ident()
+
+
+def test_repr_shows_the_composition_without_values() -> None:
+    from simplibs.actions import constant, identity, retry, sequence, to_action
+
+    @to_action
+    def repeat(text: str, secret: str = "") -> str:
+        return text
+
+    pipeline = repeat(secret="password") >> len
+
+    assert repr(pipeline) == "sequence(repeat, lambda_action(len))"
+    assert repr(retry(action=identity())) == "retry(identity)"
+    assert repr(identity() & constant(value="password")) == "parallel(identity, constant)"
+    assert repr(sequence(steps=(identity(),))) == "sequence(identity)"
+
+
+def test_repr_of_a_hand_written_action_and_of_an_explicit_name() -> None:
+    from simplibs.actions import Action, create_action
+
+    class Held(Action):
+        __slots__ = "inner"
+
+        def __init__(self, inner: Action) -> None:
+            self.inner = inner
+
+        def __call__(self, data: object) -> object:
+            return data
+
+    double = create_action(lambda data: data, class_name="Double", use_validations=False)
+    unnamed = create_action(lambda data: data, class_name="Kept", use_validations=False)
+
+    assert repr(Held(double())) == "Held(Double)"
+    assert repr(unnamed()) == "Kept"

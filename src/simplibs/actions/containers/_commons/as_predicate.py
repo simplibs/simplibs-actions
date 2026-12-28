@@ -3,7 +3,7 @@ from typing import Any, Callable
 from simplibs.rules import Rule
 # Outers
 from ..._commons import is_async_callable
-from ...base_class import Action
+from ...base_class.Action import Action
 from ..._validations import raise_action_class_not_instance
 # Inners
 from ._validations import raise_async_predicate, raise_invalid_predicate

@@ -906,3 +906,17 @@ def test_a_handled_error_is_not_logged(build: Callable[[], Any], caplog: pytest.
     with caplog.at_level(logging.ERROR):
         fallback(action=build())("")
     assert caplog.records == []
+
+
+def test_a_log_record_carries_no_internal_switch(caplog) -> None:
+    from simplibs.actions import to_action
+
+    @to_action(use_validations=False)
+    def echo(data):
+        return data
+
+    with caplog.at_level("DEBUG"):
+        echo()(1)
+
+    assert "echo(data=1)" in caplog.text
+    assert "_validate_call" not in caplog.text

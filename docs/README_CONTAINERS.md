@@ -13,6 +13,10 @@ of them.
 `fallback` use the input more than once. A generator, a `map` or an open file would be empty the
 second time, so they refuse it with `ACTIONS_ONE_SHOT_ITERATOR_ERROR`. Pass `tuple(data)`.
 
+`guard` and `branch` do not refuse an iterator, because a condition may not read it at all. A
+condition that does read it, such as `any(...)`, passes what is left to the next step, without
+any error. Pass `tuple(data)` here too.
+
 ## Running through `acall`
 
 * `for_each` and `parallel` run all items or branches at once; there is no concurrency limit.
@@ -989,7 +993,7 @@ async def _retry_async(data, action, attempts, exceptions):
             if is_usage_error(exc):
                 raise
             last_exception = exc
-    raise last_exception
+    raise cast(BaseException, last_exception)
 
 
 def _check(self) -> None:
@@ -1035,7 +1039,7 @@ def retry(
             last_exception = exc
 
     # 2. Re-raise the last caught exception when all attempts are exhausted
-    raise last_exception
+    raise cast(BaseException, last_exception)
 ```
 
 [▲ Back to top](#-table-of-contents)
@@ -1062,6 +1066,10 @@ Logs the data flowing through one pipeline point, then passes it through unchang
 
 * `Any`: `data`, unchanged.
 
+An async logger is refused with `ACTIONS_LOG_ACTION_ASYNC_LOGGER_ERROR`: an `async def` at
+construction, a callable that hands back a coroutine (`lambda v: alog(v)`) when it is called.
+`fallback` and `retry` do not absorb it.
+
 **Under the hood:**
 
 ```python
@@ -1074,18 +1082,23 @@ def _check(self) -> None:
 @container(_check_init=_check)
 def log_action(
     data: Any,
-    logger: Callable[[Any], None],
+    logger: Callable[[Any], Any],
     message: str | None = None,
 ) -> Any:
     # 1. Log with custom message prefix if provided
     if message:
-        logger(f"{message}: {data!r}")
+        result = logger(f"{message}: {data!r}")
 
     # 2. Log data directly without prefix
     else:
-        logger(data)
+        result = logger(data)
 
-    # 3. Pass original data through unchanged
+    # 3. `lambda v: alog(v)` is async without looking like it
+    if inspect.iscoroutine(result):
+        result.close()
+        raise_async_logger(logger)
+
+    # 4. Pass original data through unchanged
     return data
 ```
 

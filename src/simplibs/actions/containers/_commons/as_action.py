@@ -1,5 +1,5 @@
 # Outers
-from ...base_class import Action
+from ...base_class.Action import Action
 
 
 as_action = Action.resolve_action
